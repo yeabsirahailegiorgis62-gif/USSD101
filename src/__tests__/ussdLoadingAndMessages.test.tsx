@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AndroidStatusBar } from '@/components/AndroidStatusBar';
+import { AndroidShell } from '@/components/AndroidShell';
 import { DialerActionBar } from '@/features/dialer/components/DialerActionBar';
 import { InAppSmsBanner } from '@/features/notifications/InAppSmsBanner';
 import { MessagesScreen } from '@/features/messages/MessagesScreen';
@@ -62,13 +62,21 @@ describe('Status Bar, USSD Loading, Reference Formatting & Message Scrolling', (
     vi.useRealTimers();
   });
 
-  it('renders mobile data icon instead of Wi-Fi in AndroidStatusBar', () => {
+  it('omits top system status bar elements (time, battery, network, signal) from AndroidShell', () => {
     vi.useRealTimers();
-    render(<AndroidStatusBar />);
+    render(
+      <AndroidShell>
+        <div>Shell Content</div>
+      </AndroidShell>,
+    );
 
-    expect(screen.getByLabelText('Mobile data connected')).toBeInTheDocument();
-    expect(screen.getByText('4G')).toBeInTheDocument();
-    expect(screen.getByLabelText('Mobile network signal')).toBeInTheDocument();
+    expect(screen.getByText('Shell Content')).toBeInTheDocument();
+    expect(screen.queryByRole('banner', { name: 'Status bar' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Mobile data connected')).not.toBeInTheDocument();
+    expect(screen.queryByText('4G')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Mobile network signal')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Battery/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('88%')).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/wi-fi/i)).not.toBeInTheDocument();
   });
 
