@@ -1,0 +1,508 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { ApiRequestError } from '@/services/apiClient';
+import { activationService } from '@/services/activationService';
+import { useAppStore } from '@/store/useAppStore';
+import type { AccessRequestStatusResult } from '@/types/api.types';
+
+type ActivationMode = 'activate' | 'request';
+
+export function ActivationScreen() {
+  const {
+    installationId,
+    phoneNumber: initialPhone,
+    sessionNotice,
+    handleActivated,
+    goToPinAuth,
+  } = useAppStore();
+
+  const [mode, setMode] = useState<ActivationMode>('activate');
+  const [identifier, setIdentifier] = useState(initialPhone || '');
+  const [activationCode, setActivationCode] = useState('');
+  const [requestEmail, setRequestEmail] = useState('');
+  const [requestFullName, setRequestFullName] = useState('');
+  const [requestPhone, setRequestPhone] = useState('');
+  const [requestStatusInfo, setRequestStatusInfo] =
+    useState<AccessRequestStatusResult['request']>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCheckingStatus, setIsCheckingStatus] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(sessionNotice);
+
+  useEffect(() => {
+    let active = true;
+    if (!installationId || typeof activationService.getRequestStatus !== 'function') {
+      return undefined;
+    }
+    activationService
+      .getRequestStatus({ installationId })
+      .then((res) => {
+        if (!active || !res?.found || !res.request) {
+          return;
+        }
+        setRequestStatusInfo(res.request);
+        if (!identifier && res.request.email) {
+          setIdentifier(res.request.email);
+        }
+        if (!requestEmail && res.request.email) {
+          setRequestEmail(res.request.email);
+        }
+      })
+      .catch(() => {
+        // Ignore background status lookup errors cleanly
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [installationId]);
+
+  async function handleActivateSubmit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setInfo(null);
+
+    const trimmedCode = activationCode.trim().toUpperCase();
+    const trimmedIdentifier = identifier.trim();
+
+    if (!/^[A-Z0-9-]{6,32}$/i.test(trimmedCode)) {
+      setError('Enter a valid activation key (e.g. CBE-XXXX-XXXX).');
+      return;
+    }
+
+    let phoneToSend: string | undefined;
+    let emailToSend: string | undefined;
+    if (trimmedIdentifier) {
+      if (trimmedIdentifier.includes('@')) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedIdentifier)) {
+          setError('Enter a valid email address.');
+          return;
+        }
+        emailToSend = trimmedIdentifier.toLowerCase();
+      } else if (/^09\d{8}$/.test(trimmedIdentifier)) {
+        phoneToSend = trimmedIdentifier;
+      } else {
+        setError('Enter a valid email address or 10-digit 09 mobile number.');
+        return;
+      }
+    }
+
+    setIsSubmitting(true);
+    try {
+      const result = await activationService.activate({
+        activationCode: trimmedCode,
+        phoneNumber: phoneToSend,
+        email: emailToSend,
+        installationId,
+      });
+
+      const resolvedPhone = result.phoneNumber?.trim() || phoneToSend || '';
+      handleActivated({
+        phoneNumber: resolvedPhone,
+        pinSetupToken: result.pinSetupToken,
+      });
+    } catch (err) {
+      if (err instanceof ApiRequestError) {
+        setError(err.message);
+      } else {
+        setError('Unable to reach activation service.');
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleRequestSubmit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setInfo(null);
+
+    const cleanEmail = requestEmail.trim().toLowerCase();
+    const cleanPhone = requestPhone.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Enter a valid email address.');
+      return;
+    }
+    if (cleanPhone && !/^09\d{8}$/.test(cleanPhone)) {
+      setError('Mobile number must be 10 digits starting with 09.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const res = await activationService.requestAccess({
+        email: cleanEmail,
+        fullName: requestFullName.trim() || undefined,
+        phoneNumber: cleanPhone || undefined,
+        installationId,
+      });
+      setRequestStatusInfo({
+        id: res.id,
+        email: res.email,
+        fullName: res.fullName,
+        phoneNumber: res.phoneNumber,
+        userActivationStatus: null,
+        status: res.status,
+        rejectionReason: null,
+        reviewedAt: null,
+        createdAt: res.createdAt,
+      });
+      setIdentifier(res.email);
+      setInfo(
+        res.alreadyRequested
+          ? `Request already pending for ${res.email}. Wait for administrator approval and activation key.`
+          : `Access request sent to administrator for ${res.email}. Once approved, enter your activation key in "Input Your Activation Key".`,
+      );
+    } catch (err) {
+      if (err instanceof ApiRequestError) {
+        setError(err.message);
+      } else {
+        setError('Unable to submit access request.');
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleCheckRequestStatus() {
+    setError(null);
+    setInfo(null);
+
+    const cleanEmail = (requestEmail || identifier).trim().toLowerCase();
+    if (!cleanEmail && !installationId) {
+      setError('Enter your email address first.');
+      return;
+    }
+
+    setIsCheckingStatus(true);
+    try {
+      const res = await activationService.getRequestStatus({
+        email: cleanEmail.includes('@') ? cleanEmail : undefined,
+        installationId,
+      });
+      if (!res.found || !res.request) {
+        setRequestStatusInfo(null);
+        setInfo('No request found for that email yet. Submit a request below.');
+        return;
+      }
+
+      setRequestStatusInfo(res.request);
+      if (res.request.status === 'APPROVED') {
+        setIdentifier(res.request.email);
+        setInfo(
+          `Request approved for ${res.request.email}. Enter the activation key issued by the administrator under "Input Your Activation Key".`,
+        );
+      } else if (res.request.status === 'REJECTED') {
+        setError(
+          `Request declined: ${res.request.rejectionReason || 'Contact administrator.'}`,
+        );
+      } else {
+        setInfo(
+          `Request for ${res.request.email} is still pending administrator review.`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof ApiRequestError) {
+        setError(err.message);
+      } else {
+        setError('Unable to check request status.');
+      }
+    } finally {
+      setIsCheckingStatus(false);
+    }
+  }
+
+  return (
+    <main className="flex-1 flex flex-col justify-between px-6 py-7 overflow-y-auto">
+      <div className="space-y-5 my-auto">
+        <div className="space-y-2">
+          <div className="w-11 h-11 rounded-2xl bg-neutral-900 border border-neutral-800 flex items-center justify-center text-cbe-callGreen">
+            <svg
+              className="w-5 h-5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+          </div>
+          <h1 className="text-xl font-semibold tracking-tight text-white">
+            Activate Mobile Banking
+          </h1>
+          <p className="text-sm text-neutral-400 leading-relaxed">
+            {mode === 'activate'
+              ? 'Input your activation key issued by the administrator to activate your account.'
+              : 'Send your email request to the administrator to receive a single-use activation key.'}
+          </p>
+        </div>
+
+        {/* Mode Toggle */}
+        <div
+          role="tablist"
+          aria-label="Activation options"
+          className="grid grid-cols-2 rounded-xl bg-neutral-900 border border-neutral-800 p-1 gap-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'activate'}
+            onClick={() => {
+              setMode('activate');
+              setError(null);
+              setInfo(null);
+            }}
+            className={`rounded-lg py-2 px-2 text-xs font-semibold transition ${
+              mode === 'activate'
+                ? 'bg-cbe-callGreen text-white'
+                : 'text-neutral-400 hover:text-white'
+            }`}
+          >
+            Input Your Activation Key
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'request'}
+            onClick={() => {
+              setMode('request');
+              setError(null);
+              setInfo(null);
+            }}
+            className={`rounded-lg py-2 px-2 text-xs font-semibold transition ${
+              mode === 'request'
+                ? 'bg-cbe-callGreen text-white'
+                : 'text-neutral-400 hover:text-white'
+            }`}
+          >
+            Request Activation Key
+          </button>
+        </div>
+
+        {requestStatusInfo && mode === 'activate' && requestStatusInfo.status === 'APPROVED' && (
+          <div className="rounded-xl bg-emerald-950/35 border border-emerald-900/60 px-3.5 py-2.5 text-xs text-emerald-200 space-y-0.5">
+            <p className="font-medium text-emerald-300">
+              Access approved for {requestStatusInfo.email}
+            </p>
+            {requestStatusInfo.phoneNumber && (
+              <p className="text-emerald-200/80">
+                Assigned mobile: {requestStatusInfo.phoneNumber}
+              </p>
+            )}
+          </div>
+        )}
+
+        {mode === 'activate' ? (
+          <form onSubmit={handleActivateSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="activation-code"
+                className="block text-xs font-medium text-neutral-300"
+              >
+                Input Your Activation Key
+              </label>
+              <input
+                id="activation-code"
+                type="text"
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="CBE-XXXX-XXXX"
+                value={activationCode}
+                onChange={(e) => {
+                  setActivationCode(e.target.value.toUpperCase());
+                  setError(null);
+                }}
+                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 px-4 py-3 text-base tracking-wider uppercase text-white placeholder:text-neutral-600 focus:outline-none focus:border-cbe-callGreen"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="activation-phone"
+                className="block text-xs font-medium text-neutral-300"
+              >
+                Email or Mobile Number{' '}
+                <span className="text-neutral-500 font-normal">
+                  (optional for approved requests)
+                </span>
+              </label>
+              <input
+                id="activation-phone"
+                type="text"
+                inputMode="email"
+                autoComplete="email"
+                placeholder="you@gmail.com or 0912345678"
+                value={identifier}
+                onChange={(e) => {
+                  setIdentifier(e.target.value);
+                  setError(null);
+                }}
+                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 px-4 py-3 text-base text-white placeholder:text-neutral-600 focus:outline-none focus:border-cbe-callGreen"
+              />
+            </div>
+
+            {error && (
+              <div
+                role="alert"
+                className="rounded-xl bg-red-950/50 border border-red-900/70 px-3.5 py-2.5 text-xs text-red-300"
+              >
+                {error}
+              </div>
+            )}
+
+            {info && !error && (
+              <div className="rounded-xl bg-emerald-950/40 border border-emerald-900/60 px-3.5 py-2.5 text-xs text-emerald-300">
+                {info}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full rounded-xl bg-cbe-callGreen hover:bg-emerald-600 active:scale-[0.99] disabled:opacity-60 py-3.5 text-sm font-semibold text-white transition"
+            >
+              {isSubmitting ? 'Activating...' : 'Activate Account'}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleRequestSubmit} className="space-y-3.5">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="request-email"
+                className="block text-xs font-medium text-neutral-300"
+              >
+                Email Address
+              </label>
+              <input
+                id="request-email"
+                type="email"
+                autoComplete="email"
+                required
+                placeholder="you@gmail.com"
+                value={requestEmail}
+                onChange={(e) => {
+                  setRequestEmail(e.target.value);
+                  setError(null);
+                }}
+                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 px-4 py-3 text-base text-white placeholder:text-neutral-600 focus:outline-none focus:border-cbe-callGreen"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="request-fullname"
+                className="block text-xs font-medium text-neutral-300"
+              >
+                Full Name{' '}
+                <span className="text-neutral-500 font-normal">(optional)</span>
+              </label>
+              <input
+                id="request-fullname"
+                type="text"
+                autoComplete="name"
+                placeholder="Abebe Kebede"
+                value={requestFullName}
+                onChange={(e) => {
+                  setRequestFullName(e.target.value);
+                  setError(null);
+                }}
+                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 px-4 py-2.5 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-cbe-callGreen"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="request-phone"
+                className="block text-xs font-medium text-neutral-300"
+              >
+                Mobile Number{' '}
+                <span className="text-neutral-500 font-normal">
+                  (optional — assigned automatically if left blank)
+                </span>
+              </label>
+              <input
+                id="request-phone"
+                type="tel"
+                inputMode="tel"
+                placeholder="0912345678"
+                value={requestPhone}
+                onChange={(e) => {
+                  setRequestPhone(e.target.value);
+                  setError(null);
+                }}
+                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 px-4 py-2.5 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-cbe-callGreen"
+              />
+            </div>
+
+            {error && (
+              <div
+                role="alert"
+                className="rounded-xl bg-red-950/50 border border-red-900/70 px-3.5 py-2.5 text-xs text-red-300"
+              >
+                {error}
+              </div>
+            )}
+
+            {info && !error && (
+              <div className="rounded-xl bg-emerald-950/40 border border-emerald-900/60 px-3.5 py-2.5 text-xs text-emerald-300 space-y-2">
+                <p>{info}</p>
+                {requestStatusInfo?.status === 'APPROVED' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIdentifier(requestStatusInfo.email);
+                      setMode('activate');
+                      setError(null);
+                      setInfo(null);
+                    }}
+                    className="inline-flex items-center font-semibold text-white underline underline-offset-4"
+                  >
+                    Go to Input Your Activation Key &rarr;
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full rounded-xl bg-cbe-callGreen hover:bg-emerald-600 active:scale-[0.99] disabled:opacity-60 py-3 text-sm font-semibold text-white transition"
+              >
+                {isSubmitting ? 'Sending Request...' : 'Send Request to Admin'}
+              </button>
+              <button
+                type="button"
+                disabled={isCheckingStatus}
+                onClick={() => void handleCheckRequestStatus()}
+                className="w-full rounded-xl bg-neutral-900 border border-neutral-800 hover:bg-neutral-800 disabled:opacity-60 py-2.5 text-xs font-medium text-neutral-300 transition"
+              >
+                {isCheckingStatus
+                  ? 'Checking Status...'
+                  : 'Check Request Status'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="pt-1 text-center">
+          <button
+            type="button"
+            onClick={() => goToPinAuth(identifier.includes('@') ? undefined : identifier.trim() || undefined)}
+            className="text-xs text-neutral-400 hover:text-white underline underline-offset-4 transition-colors"
+          >
+            Already activated? Sign in with PIN
+          </button>
+        </div>
+      </div>
+
+      <p className="text-[11px] text-center text-neutral-600 pt-4">
+        Offline training environment. Never enter real banking credentials.
+      </p>
+    </main>
+  );
+}
+

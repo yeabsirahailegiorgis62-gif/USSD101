@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cbe_ussd_demo_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cbe_demo
+      POSTGRES_PASSWORD: cbe_demo_password
+      POSTGRES_DB: cbe_ussd_demo
+    ports:
+      - "5436:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cbe_demo -d cbe_ussd_demo"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
+

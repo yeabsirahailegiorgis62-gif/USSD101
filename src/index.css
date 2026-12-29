@@ -1,0 +1,27 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+.admin-light-theme {
+  color-scheme: light;
+}
+
+.admin-light-theme input:not([type='checkbox']):not([type='radio']),
+.admin-light-theme select,
+.admin-light-theme textarea {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: #000000;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}

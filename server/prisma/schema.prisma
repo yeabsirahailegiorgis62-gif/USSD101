@@ -1,0 +1,422 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  DEMO_USER
+  ACTIVATION_ADMIN
+  SYSTEM_CLEARING
+}
+
+enum ActivationStatus {
+  PENDING
+  GENERATED
+  AVAILABLE
+  USED
+  ACTIVATED
+  EXPIRED
+  REVOKED
+  SUSPENDED
+}
+
+enum AccessRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AccountType {
+  SAVING
+  CURRENT
+  EXTERNAL_CLEARING
+}
+
+enum TransferDestinationType {
+  REGISTERED
+  EXTERNAL_DEMO
+}
+
+enum AdjustmentActorRole {
+  ADMIN
+  CUSTOMER
+  SYSTEM
+}
+
+enum TransactionType {
+  CBE_TRANSFER
+  OWN_ACCOUNT_TRANSFER
+  OTHER_TRANSFER
+  AIRTIME_TOPUP
+  ATM_CASH_OUT
+  CBE_BIRR_TRANSFER
+  ADMIN_ADJUSTMENT
+  CUSTOMER_ADJUSTMENT
+}
+
+enum TransactionStatus {
+  PENDING
+  PROCESSING
+  SUCCESS
+  COMPLETED
+  FAILED
+  REVERSED
+}
+
+enum LedgerEntryType {
+  DEBIT
+  CREDIT
+}
+
+enum PendingTransferStatus {
+  PENDING
+  PROCESSING
+  CONFIRMED
+  CANCELLED
+  EXPIRED
+  FAILED
+}
+
+enum RecipientVerificationStatus {
+  VERIFIED_MATCH
+  NAME_MISMATCH
+  MANUAL_UNVERIFIED
+}
+
+enum UssdSessionStatus {
+  ACTIVE
+  COMPLETED
+  CANCELLED
+  EXPIRED
+}
+
+model User {
+  id                String           @id @default(uuid())
+  fullName          String
+  phoneNumber       String           @unique
+  email             String?          @unique
+  pinHash           String?
+  passwordHash      String?
+  role              UserRole         @default(DEMO_USER)
+  activationStatus  ActivationStatus @default(PENDING)
+  failedPinAttempts Int              @default(0)
+  lockedUntil       DateTime?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  activations          Activation[]
+  accessRequests       AccessRequest[]
+  accounts             Account[]
+  beneficiaries        Beneficiary[]
+  messages             Message[]
+  sessions             Session[]
+  ussdSessions         UssdSession[]
+  sentTransactions         Transaction[]       @relation("SenderUser")
+  receivedTransactions     Transaction[]       @relation("RecipientUser")
+  pendingTransfers         PendingTransfer[]   @relation("PendingSenderUser")
+  pendingReceivedTransfers PendingTransfer[]   @relation("PendingRecipientUser")
+  adminAdjustments         AccountAdjustment[] @relation("AdminAdjuster")
+  actorAdjustments         AccountAdjustment[] @relation("AdjustmentActorUser")
+  adminAuditLogs       AdminAuditLog[]     @relation("AuditAdmin")
+
+  @@map("users")
+}
+
+model Session {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Activation {
+  id                 String           @id @default(uuid())
+  activationCodeHash String           @unique
+  status             ActivationStatus @default(GENERATED)
+  expiresAt          DateTime
+  usedAt             DateTime?
+  activatedAt        DateTime?
+  revokedAt          DateTime?
+  revokedReason      String?
+  installationId     String?
+  createdByAdminId   String?
+  pinSetupTokenHash  String?
+  pinSetupExpiresAt  DateTime?
+  createdAt          DateTime         @default(now())
+  userId             String?
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([status])
+  @@map("activations")
+}
+
+model AccessRequest {
+  id                String              @id @default(uuid())
+  email             String
+  fullName          String
+  phoneNumber       String?
+  installationId    String?
+  status            AccessRequestStatus @default(PENDING)
+  userId            String?
+  activationId      String?             @unique
+  reviewedByAdminId String?
+  reviewedAt        DateTime?
+  rejectionReason   String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([email, status])
+  @@index([status, createdAt])
+  @@index([installationId])
+  @@map("access_requests")
+}
+
+model Account {
+  id            String      @id @default(uuid())
+  userId        String
+  accountNumber String      @unique
+  accountType   AccountType @default(SAVING)
+  balance       Decimal     @default(0.00) @db.Decimal(18, 2)
+  currency      String      @default("ETB")
+  isActive      Boolean     @default(true)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  user                     User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  outgoingTransactions     Transaction[]     @relation("SourceAccount")
+  incomingTransactions     Transaction[]     @relation("RecipientAccount")
+  ledgerEntries            LedgerEntry[]
+  pendingSourceTransfers   PendingTransfer[] @relation("PendingSourceAccount")
+  pendingRecipientTransfers PendingTransfer[] @relation("PendingRecipientAccount")
+  adjustments              AccountAdjustment[]
+
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Transaction {
+  id                     String            @id @default(uuid())
+  referenceNumber        String            @unique
+  idempotencyKey         String?           @unique
+  senderUserId           String?
+  senderName             String?
+  recipientUserId        String?
+  sourceAccountId        String
+  recipientAccountId     String?
+  recipientAccountNumber String?
+  recipientName          String
+  destinationType        TransferDestinationType @default(REGISTERED)
+  amount                 Decimal           @db.Decimal(18, 2)
+  serviceCharge          Decimal           @default(0.00) @db.Decimal(18, 2)
+  vat                    Decimal           @default(0.00) @db.Decimal(18, 2)
+  totalDebit             Decimal           @default(0.00) @db.Decimal(18, 2)
+  currency               String            @default("ETB")
+  transactionType        TransactionType
+  reason                 String?
+  description            String?
+  status                 TransactionStatus @default(SUCCESS)
+  createdAt              DateTime          @default(now())
+  completedAt            DateTime?
+
+  senderUser       User?            @relation("SenderUser", fields: [senderUserId], references: [id], onDelete: SetNull)
+  recipientUser    User?            @relation("RecipientUser", fields: [recipientUserId], references: [id], onDelete: SetNull)
+  sourceAccount    Account          @relation("SourceAccount", fields: [sourceAccountId], references: [id], onDelete: Restrict)
+  recipientAccount Account?         @relation("RecipientAccount", fields: [recipientAccountId], references: [id], onDelete: SetNull)
+  ledgerEntries    LedgerEntry[]
+  receipt          Receipt?
+  messages         Message[]
+  pendingTransfer  PendingTransfer?
+  adjustment       AccountAdjustment?
+
+  @@index([senderUserId])
+  @@index([recipientUserId])
+  @@index([sourceAccountId])
+  @@index([recipientAccountId])
+  @@index([createdAt])
+  @@map("transactions")
+}
+
+model LedgerEntry {
+  id            String          @id @default(uuid())
+  transactionId String
+  accountId     String
+  entryType     LedgerEntryType
+  amount        Decimal         @db.Decimal(18, 2)
+  currency      String          @default("ETB")
+  createdAt     DateTime        @default(now())
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  account     Account     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([transactionId])
+  @@index([accountId, createdAt])
+  @@map("ledger_entries")
+}
+
+model Receipt {
+  id               String   @id @default(uuid())
+  transactionId    String   @unique
+  receiptReference String   @unique
+  receiptData      Json
+  createdAt        DateTime @default(now())
+
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+
+  @@map("receipts")
+}
+
+model PendingTransfer {
+  id                          String                       @id @default(uuid())
+  userId                      String
+  ussdSessionId               String?
+  sourceAccountId             String
+  destinationType             TransferDestinationType      @default(REGISTERED)
+  recipientUserId             String?
+  recipientAccountId          String?
+  recipientAccountNumber      String?
+  recipientName               String?
+  verifiedRecipientName       String?
+  recipientVerificationStatus RecipientVerificationStatus?
+  recipientVerifiedAt         DateTime?
+  amount                      Decimal                      @db.Decimal(18, 2)
+  serviceCharge               Decimal                      @default(0.00) @db.Decimal(18, 2)
+  vat                         Decimal                      @default(0.00) @db.Decimal(18, 2)
+  totalDebit                  Decimal                      @db.Decimal(18, 2)
+  currency                    String                       @default("ETB")
+  reason                      String
+  idempotencyKey              String                       @unique
+  status                      PendingTransferStatus        @default(PENDING)
+  expiresAt                   DateTime
+  transactionId               String?                      @unique
+  createdAt                   DateTime                     @default(now())
+  updatedAt                   DateTime                     @updatedAt
+
+  user             User         @relation("PendingSenderUser", fields: [userId], references: [id], onDelete: Cascade)
+  recipientUser    User?        @relation("PendingRecipientUser", fields: [recipientUserId], references: [id], onDelete: Restrict)
+  ussdSession      UssdSession? @relation(fields: [ussdSessionId], references: [id], onDelete: SetNull)
+  sourceAccount    Account      @relation("PendingSourceAccount", fields: [sourceAccountId], references: [id], onDelete: Restrict)
+  recipientAccount Account?     @relation("PendingRecipientAccount", fields: [recipientAccountId], references: [id], onDelete: Restrict)
+  transaction      Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@index([recipientUserId])
+  @@index([ussdSessionId])
+  @@map("pending_transfers")
+}
+
+model Beneficiary {
+  id            String   @id @default(uuid())
+  userId        String
+  fullName      String
+  accountNumber String
+  createdAt     DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, accountNumber])
+  @@index([userId])
+  @@map("beneficiaries")
+}
+
+model Message {
+  id            String   @id @default(uuid())
+  userId        String
+  transactionId String?
+  sender        String   @default("CBE DEMO")
+  messageBody   String
+  messageType   String   @default("TRANSFER_NOTIFICATION")
+  isRead        Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([transactionId])
+  @@map("messages")
+}
+
+model UssdSession {
+  id             String            @id @default(uuid())
+  userId         String
+  ussdCode       String
+  currentStateId String
+  history        Json              @default("[]")
+  draftData      Json              @default("{}")
+  isPinVerified  Boolean           @default(false)
+  status         UssdSessionStatus @default(ACTIVE)
+  expiresAt      DateTime
+  lastActivityAt DateTime          @default(now())
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pendingTransfers PendingTransfer[]
+
+  @@index([userId, status])
+  @@index([expiresAt])
+  @@map("ussd_sessions")
+}
+
+model AccountAdjustment {
+  id               String              @id @default(uuid())
+  accountId        String
+  adminUserId      String?
+  actorUserId      String?
+  actorRole        AdjustmentActorRole @default(ADMIN)
+  actorIdentifier  String?
+  transactionId    String              @unique
+  adjustmentType   LedgerEntryType
+  amount           Decimal             @db.Decimal(18, 2)
+  previousBalance  Decimal             @db.Decimal(18, 2)
+  resultingBalance Decimal             @db.Decimal(18, 2)
+  reason           String
+  idempotencyKey   String              @unique
+  createdAt        DateTime            @default(now())
+
+  account     Account     @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  adminUser   User?       @relation("AdminAdjuster", fields: [adminUserId], references: [id], onDelete: SetNull)
+  actorUser   User?       @relation("AdjustmentActorUser", fields: [actorUserId], references: [id], onDelete: SetNull)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+
+  @@index([accountId, createdAt])
+  @@index([adminUserId])
+  @@index([actorUserId])
+  @@index([actorRole])
+  @@map("account_adjustments")
+}
+
+model AdminAuditLog {
+  id              String   @id @default(uuid())
+  adminUserId     String?
+  adminIdentifier String
+  actionType      String
+  targetType      String
+  targetId        String?
+  outcome         String   @default("SUCCESS")
+  metadata        Json?
+  createdAt       DateTime @default(now())
+
+  adminUser User? @relation("AuditAdmin", fields: [adminUserId], references: [id], onDelete: SetNull)
+
+  @@index([adminUserId])
+  @@index([actionType, createdAt])
+  @@index([createdAt])
+  @@map("admin_audit_logs")
+}

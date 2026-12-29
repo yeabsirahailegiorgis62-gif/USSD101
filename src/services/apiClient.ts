@@ -1,0 +1,109 @@
+import type { ApiErrorPayload, ApiResponse } from '@/types/api.types';
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
+const TOKEN_STORAGE_KEY = 'cbe_sim_access_token';
+
+export class ApiRequestError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.statusCode = statusCode;
+  }
+}
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function registerUnauthorizedHandler(handler: () => void): void {
+  unauthorizedHandler = handler;
+}
+
+export function getStoredAccessToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAccessToken(token: string | null): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  authenticated?: boolean;
+  skipUnauthorizedHook?: boolean;
+  signal?: AbortSignal;
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const {
+    method = 'GET',
+    body,
+    authenticated = false,
+    skipUnauthorizedHook = false,
+    signal,
+  } = options;
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  if (authenticated) {
+    const token = getStoredAccessToken();
+    if (!token) {
+      throw new ApiRequestError('Authentication required', 401);
+    }
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const response = await fetch(`${API_BASE_URL}${normalizedPath}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
+  });
+
+  const payload = (await response.json().catch(() => null)) as
+    | ApiResponse<T>
+    | ApiErrorPayload
+    | null;
+
+  if (!response.ok) {
+    if (response.status === 401 && authenticated && !skipUnauthorizedHook) {
+      setStoredAccessToken(null);
+      unauthorizedHandler?.();
+    }
+    const message =
+      payload && 'message' in payload && typeof payload.message === 'string'
+        ? payload.message
+        : `Request failed with status ${response.status}`;
+    throw new ApiRequestError(message, response.status);
+  }
+
+  if (!payload || !('data' in payload)) {
+    throw new ApiRequestError('Unexpected server response format', response.status);
+  }
+
+  return payload.data;
+}
+
