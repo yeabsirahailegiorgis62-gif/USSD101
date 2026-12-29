@@ -1,7 +1,7 @@
 import type { ApiErrorPayload, ApiResponse } from '@/types/api.types';
+import { resolveApiBaseUrl } from '@/utils/apiBaseUrl';
 import { ApiRequestError } from './apiClient';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 const ADMIN_TOKEN_STORAGE_KEY = 'cbe_admin_access_token';
 
 let adminUnauthorizedHandler: (() => void) | null = null;
@@ -65,11 +65,20 @@ export async function adminApiRequest<T>(
   }
 
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const response = await fetch(`${API_BASE_URL}${normalizedPath}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  const apiBaseUrl = resolveApiBaseUrl();
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}${normalizedPath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiRequestError(
+      'Unable to reach administration backend server. Ensure the backend service is running and reachable.',
+      0,
+    );
+  }
 
   const payload = (await response.json().catch(() => null)) as
     | ApiResponse<T>

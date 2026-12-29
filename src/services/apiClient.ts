@@ -1,6 +1,6 @@
 import type { ApiErrorPayload, ApiResponse } from '@/types/api.types';
+import { resolveApiBaseUrl } from '@/utils/apiBaseUrl';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 const TOKEN_STORAGE_KEY = 'cbe_sim_access_token';
 
 export class ApiRequestError extends Error {
@@ -76,12 +76,24 @@ export async function apiRequest<T>(
   }
 
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const response = await fetch(`${API_BASE_URL}${normalizedPath}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal,
-  });
+  const apiBaseUrl = resolveApiBaseUrl();
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}${normalizedPath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new ApiRequestError(
+      'Unable to reach backend server. Ensure the backend service is running and reachable.',
+      0,
+    );
+  }
 
   const payload = (await response.json().catch(() => null)) as
     | ApiResponse<T>
