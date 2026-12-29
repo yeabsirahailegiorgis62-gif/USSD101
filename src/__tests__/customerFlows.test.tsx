@@ -72,16 +72,22 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     render(<App />);
     await screen.findByRole('heading', { name: 'Activate Mobile Banking' });
 
-    // Switch to Request Activation Key tab and submit email
+    // Switch to Request Activation Key tab and submit email (with mobile +251 phone normalization)
     fireEvent.click(screen.getByRole('tab', { name: /Request Activation Key/i }));
     fireEvent.change(screen.getByLabelText(/Email Address/i), {
       target: { value: 'New.Customer@gmail.com' },
+    });
+    fireEvent.change(screen.getByLabelText(/Mobile Number/i), {
+      target: { value: '+251 955 112 233' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Send Request to Admin/i }));
 
     await waitFor(() =>
       expect(reqSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ email: 'new.customer@gmail.com' }),
+        expect.objectContaining({
+          email: 'new.customer@gmail.com',
+          phoneNumber: '0955112233',
+        }),
       ),
     );
     expect(

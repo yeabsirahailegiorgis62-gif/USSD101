@@ -6,6 +6,17 @@ import type { AccessRequestStatusResult } from '@/types/api.types';
 
 type ActivationMode = 'activate' | 'request';
 
+function normalizeEthiopianPhone(raw: string): string {
+  const compact = raw.replace(/[\s()-]+/g, '');
+  if (/^\+2519\d{8}$/.test(compact)) {
+    return `0${compact.slice(4)}`;
+  }
+  if (/^2519\d{8}$/.test(compact)) {
+    return `0${compact.slice(3)}`;
+  }
+  return compact;
+}
+
 function formatRequestTime(iso: string): string {
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) {
@@ -174,11 +185,14 @@ export function ActivationScreen() {
           return;
         }
         emailToSend = trimmedIdentifier.toLowerCase();
-      } else if (/^09\d{8}$/.test(trimmedIdentifier)) {
-        phoneToSend = trimmedIdentifier;
       } else {
-        setError('Enter a valid email address or 10-digit 09 mobile number.');
-        return;
+        const normalizedPhone = normalizeEthiopianPhone(trimmedIdentifier);
+        if (/^09\d{8}$/.test(normalizedPhone)) {
+          phoneToSend = normalizedPhone;
+        } else {
+          setError('Enter a valid email address or 10-digit 09 mobile number.');
+          return;
+        }
       }
     }
 
@@ -213,7 +227,7 @@ export function ActivationScreen() {
     setInfo(null);
 
     const cleanEmail = requestEmail.trim().toLowerCase();
-    const cleanPhone = requestPhone.trim();
+    const cleanPhone = normalizeEthiopianPhone(requestPhone.trim());
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError('Enter a valid email address.');
       return;
@@ -478,7 +492,7 @@ export function ActivationScreen() {
         )}
 
         {mode === 'activate' ? (
-          <form onSubmit={handleActivateSubmit} className="space-y-4">
+          <form noValidate onSubmit={handleActivateSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label
                 htmlFor="activation-code"
@@ -551,7 +565,7 @@ export function ActivationScreen() {
             </button>
           </form>
         ) : (
-          <form onSubmit={handleRequestSubmit} className="space-y-3.5">
+          <form noValidate onSubmit={handleRequestSubmit} className="space-y-3.5">
             <div className="space-y-1.5">
               <label
                 htmlFor="request-email"
