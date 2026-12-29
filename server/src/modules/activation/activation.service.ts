@@ -134,65 +134,146 @@ export class ActivationService {
     const cleanInstallationId = dto.installationId?.trim() || null;
     const cleanFullName = dto.fullName?.trim() || deriveNameFromEmail(email);
 
-    const existingUser = await this.prisma.user.findUnique({
-      where: { email },
-      select: {
-        id: true,
-        role: true,
-        activationStatus: true,
-        phoneNumber: true,
-      },
-    });
+    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      // Serialize concurrent access requests for the same email to prevent duplicate PENDING rows
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`access_req:${email}`}))`;
 
-    if (existingUser) {
-      if (existingUser.role !== UserRole.DEMO_USER) {
-        throw new ConflictException(
-          'This email cannot be used for customer access requests.',
-        );
-      }
-      if (existingUser.activationStatus === ActivationStatus.SUSPENDED) {
-        throw new ForbiddenException(
-          'Account is suspended. Please contact an administrator.',
-        );
-      }
-      if (existingUser.activationStatus === ActivationStatus.ACTIVATED) {
-        throw new ConflictException(
-          'This email is already activated. Sign in with your PIN.',
-        );
-      }
-    }
-
-    if (cleanPhone) {
-      const phoneOwner = await this.prisma.user.findUnique({
-        where: { phoneNumber: cleanPhone },
-        select: { id: true, email: true },
+      const existingUser = await tx.user.findUnique({
+        where: { email },
+        select: {
+          id: true,
+          role: true,
+          activationStatus: true,
+          phoneNumber: true,
+        },
       });
-      if (
-        phoneOwner &&
-        (!existingUser || phoneOwner.id !== existingUser.id) &&
-        phoneOwner.email?.toLowerCase() !== email
-      ) {
-        throw new ConflictException(
-          'This mobile number is already registered to another user.',
-        );
+
+      if (existingUser) {
+        if (existingUser.role !== UserRole.DEMO_USER) {
+          throw new ConflictException(
+            'This email cannot be used for customer access requests.',
+          );
+        }
+        if (existingUser.activationStatus === ActivationStatus.SUSPENDED) {
+          throw new ForbiddenException(
+            'Account is suspended. Please contact an administrator.',
+          );
+        }
+        if (existingUser.activationStatus === ActivationStatus.ACTIVATED) {
+          throw new ConflictException(
+            'This email is already activated. Sign in with your PIN.',
+          );
+        }
       }
-    }
 
-    const existingPending = await this.prisma.accessRequest.findFirst({
-      where: {
-        email,
-        status: AccessRequestStatus.PENDING,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+      if (cleanPhone) {
+        const phoneOwner = await tx.user.findUnique({
+          where: { phoneNumber: cleanPhone },
+          select: { id: true, email: true },
+        });
+        if (
+          phoneOwner &&
+          (!existingUser || phoneOwner.id !== existingUser.id) &&
+          phoneOwner.email?.toLowerCase() !== email
+        ) {
+          throw new ConflictException(
+            'This mobile number is already registered to another user.',
+          );
+        }
+      }
 
-    if (existingPending) {
-      const updated = await this.prisma.accessRequest.update({
-        where: { id: existingPending.id },
+      const existingPending = await tx.accessRequest.findFirst({
+        where: {
+          email,
+          status: AccessRequestStatus.PENDING,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (existingPending) {
+        const updated = await tx.accessRequest.update({
+          where: { id: existingPending.id },
+          data: {
+            fullName: dto.fullName?.trim() ? cleanFullName : existingPending.fullName,
+            phoneNumber: cleanPhone ?? existingPending.phoneNumber,
+            installationId: cleanInstallationId ?? existingPending.installationId,
+            userId: existingUser?.id ?? existingPending.userId,
+          },
+          select: {
+            id: true,
+            email: true,
+            fullName: true,
+            phoneNumber: true,
+            status: true,
+            createdAt: true,
+          },
+        });
+
+        return {
+          ...updated,
+          alreadyRequested: true,
+        };
+      }
+
+      const latestApproved = await tx.accessRequest.findFirst({
+        where: {
+          email,
+          status: AccessRequestStatus.APPROVED,
+        },
+        orderBy: [{ reviewedAt: 'desc' }, { createdAt: 'desc' }],
+      });
+
+      if (latestApproved?.activationId) {
+        const activeIssuedCode = await tx.activation.findUnique({
+          where: { id: latestApproved.activationId },
+          select: { status: true, expiresAt: true },
+        });
+        if (
+          activeIssuedCode &&
+          activeIssuedCode.status === ActivationStatus.AVAILABLE &&
+          activeIssuedCode.expiresAt.getTime() > Date.now()
+        ) {
+          const syncedApproved =
+            cleanInstallationId && !latestApproved.installationId
+              ? await tx.accessRequest.update({
+                  where: { id: latestApproved.id },
+                  data: { installationId: cleanInstallationId },
+                  select: {
+                    id: true,
+                    email: true,
+                    fullName: true,
+                    phoneNumber: true,
+                    status: true,
+                    createdAt: true,
+                  },
+                })
+              : {
+                  id: latestApproved.id,
+                  email: latestApproved.email,
+                  fullName: latestApproved.fullName,
+                  phoneNumber:
+                    existingUser?.phoneNumber ?? latestApproved.phoneNumber,
+                  status: latestApproved.status,
+                  createdAt: latestApproved.createdAt,
+                };
+
+          return {
+            ...syncedApproved,
+            phoneNumber:
+              existingUser?.phoneNumber ?? syncedApproved.phoneNumber,
+            alreadyRequested: true,
+          };
+        }
+      }
+
+      const created = await tx.accessRequest.create({
         data: {
-          fullName: dto.fullName?.trim() ? cleanFullName : existingPending.fullName,
-          phoneNumber: cleanPhone ?? existingPending.phoneNumber,
-          installationId: cleanInstallationId ?? existingPending.installationId,
+          email,
+          fullName: cleanFullName,
+          phoneNumber: cleanPhone,
+          installationId: cleanInstallationId,
+          status: AccessRequestStatus.PENDING,
+          userId: existingUser?.id ?? null,
         },
         select: {
           id: true,
@@ -205,39 +286,15 @@ export class ActivationService {
       });
 
       return {
-        ...updated,
-        alreadyRequested: true,
+        ...created,
+        alreadyRequested: false,
       };
-    }
-
-    const created = await this.prisma.accessRequest.create({
-      data: {
-        email,
-        fullName: cleanFullName,
-        phoneNumber: cleanPhone,
-        installationId: cleanInstallationId,
-        status: AccessRequestStatus.PENDING,
-        userId: existingUser?.id ?? null,
-      },
-      select: {
-        id: true,
-        email: true,
-        fullName: true,
-        phoneNumber: true,
-        status: true,
-        createdAt: true,
-      },
     });
-
-    return {
-      ...created,
-      alreadyRequested: false,
-    };
   }
 
   async getRequestStatus(params: { email?: string; installationId?: string }) {
-    const email = params.email?.trim().toLowerCase();
-    const installationId = params.installationId?.trim();
+    const email = params.email?.trim().toLowerCase() || undefined;
+    const installationId = params.installationId?.trim() || undefined;
     if (!email && !installationId) {
       throw new BadRequestException(
         'Provide an email or installationId to check request status.',
@@ -246,7 +303,7 @@ export class ActivationService {
 
     const row = await this.prisma.accessRequest.findFirst({
       where: email ? { email } : { installationId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { updatedAt: 'desc' }],
       select: {
         id: true,
         email: true,

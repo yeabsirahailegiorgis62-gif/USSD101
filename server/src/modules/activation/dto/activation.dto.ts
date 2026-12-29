@@ -13,10 +13,22 @@ import {
   Min,
 } from 'class-validator';
 
-const emptyToUndefined = ({ value }: { value: unknown }) =>
-  typeof value === 'string' && value.trim() === '' ? undefined : value;
+const emptyToUndefined = ({ value }: { value: unknown }) => {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+};
+
+const trimLowerEmail = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim().toLowerCase() : value;
+
+const trimString = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim() : value;
 
 export class RequestAccessDto {
+  @Transform(trimLowerEmail)
   @IsEmail({}, { message: 'Enter a valid email address' })
   @MaxLength(160)
   email!: string;
@@ -55,6 +67,7 @@ export class GenerateActivationDto {
 }
 
 export class VerifyActivationDto {
+  @Transform(trimString)
   @IsString()
   @IsNotEmpty()
   @Matches(/^[A-Z0-9-]{6,32}$/i, {
@@ -64,6 +77,7 @@ export class VerifyActivationDto {
 }
 
 export class ActivateDto {
+  @Transform(trimString)
   @IsString()
   @IsNotEmpty()
   @Matches(/^[A-Z0-9-]{6,32}$/i, {
@@ -75,7 +89,10 @@ export class ActivateDto {
   @IsUUID()
   userId?: string;
 
-  @Transform(emptyToUndefined)
+  @Transform(({ value }) => {
+    const cleaned = emptyToUndefined({ value });
+    return typeof cleaned === 'string' ? cleaned.toLowerCase() : cleaned;
+  })
   @IsOptional()
   @IsEmail({}, { message: 'Enter a valid email address' })
   @MaxLength(160)

@@ -11,30 +11,62 @@ import {
   StatusBadge,
 } from '../components/AdminUi';
 
-export function OverviewPage() {
+interface OverviewPageProps {
+  onOpenActivations?: () => void;
+  onPendingCountChange?: (count: number) => void;
+}
+
+export function OverviewPage({
+  onOpenActivations,
+  onPendingCountChange,
+}: OverviewPageProps = {}) {
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) {
+      setIsLoading(true);
+      setError(null);
+    }
     try {
       const res = await adminService.getDashboard();
       setData(res);
+      onPendingCountChange?.(res.metrics.pendingAccessRequests ?? 0);
     } catch (err) {
-      setError(
-        err instanceof ApiRequestError
-          ? err.message
-          : 'Failed to load dashboard overview.',
-      );
+      if (!silent) {
+        setError(
+          err instanceof ApiRequestError
+            ? err.message
+            : 'Failed to load dashboard overview.',
+        );
+      }
     } finally {
-      setIsLoading(false);
+      if (!silent) {
+        setIsLoading(false);
+      }
     }
-  }, []);
+  }, [onPendingCountChange]);
 
   useEffect(() => {
-    void load();
+    void load(false);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        void load(true);
+      }
+    }, 10000);
+    const onFocus = () => {
+      if (document.visibilityState !== 'hidden') {
+        void load(true);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
   }, [load]);
 
   if (isLoading) {
@@ -46,6 +78,8 @@ export function OverviewPage() {
   }
 
   const m = data.metrics;
+  const pendingRequests = data.recentAccessRequests ?? [];
+  const pendingRequestCount = m.pendingAccessRequests ?? pendingRequests.length;
   const statCards = [
     { label: 'Total Customers', value: String(m.totalCustomers) },
     { label: 'Active Customers', value: String(m.activeCustomers), accent: 'text-emerald-700' },
@@ -73,6 +107,35 @@ export function OverviewPage() {
           Refresh
         </button>
       </div>
+
+      {pendingRequestCount > 0 && (
+        <div
+          data-testid="overview-pending-requests-banner"
+          className="rounded-xl bg-amber-50 border border-amber-200 p-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-amber-950">
+              {pendingRequestCount} Pending Customer Activation Request
+              {pendingRequestCount === 1 ? '' : 's'}
+            </p>
+            <p className="text-xs text-amber-800">
+              {pendingRequests
+                .slice(0, 3)
+                .map((r) => `${r.fullName} (${r.email})`)
+                .join(' · ')}
+            </p>
+          </div>
+          {onOpenActivations && (
+            <button
+              type="button"
+              onClick={onOpenActivations}
+              className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+            >
+              Review &amp; Issue Activation Keys &rarr;
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {statCards.map((card) => (

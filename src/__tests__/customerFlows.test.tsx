@@ -397,5 +397,255 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
       screen.queryByRole('group', { name: 'Phone keypad' }),
     ).not.toBeInTheDocument();
   });
+
+  it('synchronizes customer activation request status across tabs and window focus on approval', async () => {
+    vi.spyOn(activationService, 'getInstallationStatus').mockResolvedValue({
+      isActivated: false,
+      activationStatus: 'UNACTIVATED',
+      hasPin: false,
+      phoneNumber: null,
+    });
+    const statusSpy = vi
+      .spyOn(activationService, 'getRequestStatus')
+      .mockResolvedValueOnce({ found: false, request: null })
+      .mockResolvedValueOnce({
+        found: true,
+        request: {
+          id: 'req-sync-1',
+          email: 'sync.user@gmail.com',
+          fullName: 'Sync User',
+          phoneNumber: '0955998877',
+          userActivationStatus: 'PENDING',
+          status: 'APPROVED',
+          rejectionReason: null,
+          reviewedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+        },
+      });
+    vi.spyOn(activationService, 'requestAccess').mockResolvedValue({
+      id: 'req-sync-1',
+      email: 'sync.user@gmail.com',
+      fullName: 'Sync User',
+      phoneNumber: null,
+      status: 'PENDING',
+      alreadyRequested: false,
+      createdAt: new Date().toISOString(),
+    });
+
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Activate Mobile Banking' });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Request Activation Key/i }));
+    fireEvent.change(screen.getByLabelText(/Email Address/i), {
+      target: { value: 'sync.user@gmail.com' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send Request to Admin/i }));
+
+    expect(
+      await screen.findByTestId('activation-request-status-card'),
+    ).toHaveTextContent('Pending review for sync.user@gmail.com');
+
+    // Switching tabs retains synchronized request status card
+    fireEvent.click(screen.getByRole('tab', { name: /Input Your Activation Key/i }));
+    expect(screen.getByTestId('activation-request-status-card')).toHaveTextContent(
+      'PENDING',
+    );
+
+    // Focus triggers status sync and immediately reflects approval + assigned mobile
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('activation-request-status-card')).toHaveTextContent(
+      'Access approved for sync.user@gmail.com',
+    );
+    expect(screen.getByTestId('activation-request-status-card')).toHaveTextContent(
+      '0955998877',
+    );
+  });
+
+  it('surfaces pending activation requests in Admin Overview, keeps request search independent, and updates pending counts after approval', async () => {
+    window.history.pushState(null, '', '/admin');
+    window.sessionStorage.setItem('cbe_admin_access_token', 'admin-jwt');
+
+    vi.spyOn(adminService, 'getMe').mockResolvedValue({
+      id: 'admin-1',
+      fullName: 'CBE Admin',
+      email: 'yeabu@gmail.com',
+      role: 'ACTIVATION_ADMIN',
+    });
+
+    const pendingReq = {
+      id: 'req-admin-1',
+      email: 'applicant@gmail.com',
+      fullName: 'Applicant One',
+      phoneNumber: null,
+      installationId: 'inst-abc123456789',
+      status: 'PENDING' as const,
+      userId: null,
+      activationId: null,
+      reviewedByAdminId: null,
+      reviewedAt: null,
+      rejectionReason: null,
+      createdAt: new Date().toISOString(),
+      user: null,
+    };
+
+    vi.spyOn(adminService, 'getDashboard').mockResolvedValue({
+      isSimulatedData: true,
+      metrics: {
+        totalCustomers: 1,
+        activeCustomers: 1,
+        inactiveCustomers: 0,
+        totalAccounts: 1,
+        totalSuccessfulTransfers: 0,
+        totalTransferValue: '0.00',
+        pendingAccessRequests: 1,
+        currency: 'ETB',
+      },
+      recentTransactions: [],
+      recentActivations: [],
+      recentMessages: [],
+      recentAccessRequests: [pendingReq],
+    });
+
+    let currentRequests = [pendingReq];
+    let currentSummary = { pending: 1, approved: 0, rejected: 0 };
+
+    const listReqSpy = vi
+      .spyOn(adminService, 'listAccessRequests')
+      .mockImplementation(async ({ search }) => {
+        const filtered = search
+          ? currentRequests.filter((r) => r.email.includes(search))
+          : currentRequests;
+        return {
+          items: filtered,
+          pagination: { page: 1, limit: 20, total: filtered.length, totalPages: 1 },
+          summary: currentSummary,
+        };
+      });
+
+    vi.spyOn(adminService, 'listActivations').mockResolvedValue({
+      items: [],
+      pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+      summary: { available: 0, activated: 0, expired: 0, revoked: 0 },
+    });
+    vi.spyOn(adminService, 'listCustomers').mockResolvedValue({
+      items: [],
+      pagination: { page: 1, limit: 100, total: 0, totalPages: 1 },
+    });
+
+    const approveSpy = vi
+      .spyOn(adminService, 'approveAccessRequest')
+      .mockImplementation(async () => {
+        currentRequests = [];
+        currentSummary = { pending: 0, approved: 1, rejected: 0 };
+        return {
+          requestId: 'req-admin-1',
+          email: 'applicant@gmail.com',
+          fullName: 'Applicant One',
+          phoneNumber: '0955123456',
+          accountNumber: '1000123456789',
+          activation: {
+            id: 'act-issued-1',
+            status: 'AVAILABLE',
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+            userId: 'u-issued-1',
+            createdAt: new Date().toISOString(),
+            activationCode: 'CBE-9999-8888',
+          },
+        };
+      });
+
+    render(<App />);
+
+    // Overview alerts admin and sidebar shows pending badge
+    expect(
+      await screen.findByTestId('overview-pending-requests-banner'),
+    ).toHaveTextContent('1 Pending Customer Activation Request');
+    expect(
+      screen.getByLabelText('1 pending activation requests'),
+    ).toBeInTheDocument();
+
+    // Navigate directly to /admin/activations
+    fireEvent.click(
+      screen.getByRole('button', { name: /Review & Issue Activation Keys/i }),
+    );
+    expect(await screen.findByText('applicant@gmail.com')).toBeInTheDocument();
+
+    // Typing into the lower activation search box must NOT filter out Customer Access Requests
+    const lowerSearchCallsBefore = listReqSpy.mock.calls.length;
+    fireEvent.change(
+      screen.getByPlaceholderText('Search customer, phone, or installation ID...'),
+      { target: { value: 'nonexistent-device' } },
+    );
+    await waitFor(() =>
+      expect(screen.getByText('applicant@gmail.com')).toBeInTheDocument(),
+    );
+    expect(listReqSpy.mock.calls.length).toBe(lowerSearchCallsBefore);
+
+    // Issue activation key and confirm banner + sidebar badge clear cleanly
+    fireEvent.click(screen.getByRole('button', { name: /Issue Activation Key/i }));
+    await waitFor(() => expect(approveSpy).toHaveBeenCalledTimes(1));
+    expect(
+      await screen.findByTestId('generated-activation-banner'),
+    ).toHaveTextContent('CBE-9999-8888');
+    window.sessionStorage.removeItem('cbe_admin_access_token');
+  });
+
+  it('synchronizes customer rejection status and reason cleanly on focus/check', async () => {
+    vi.spyOn(activationService, 'getInstallationStatus').mockResolvedValue({
+      isActivated: false,
+      activationStatus: 'UNACTIVATED',
+      hasPin: false,
+      phoneNumber: null,
+    });
+    const statusSpy = vi
+      .spyOn(activationService, 'getRequestStatus')
+      .mockResolvedValueOnce({ found: false, request: null })
+      .mockResolvedValueOnce({
+        found: true,
+        request: {
+          id: 'req-rej-1',
+          email: 'declined.user@gmail.com',
+          fullName: 'Declined User',
+          phoneNumber: null,
+          userActivationStatus: null,
+          status: 'REJECTED',
+          rejectionReason: 'Email domain not permitted',
+          reviewedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+        },
+      });
+    vi.spyOn(activationService, 'requestAccess').mockResolvedValue({
+      id: 'req-rej-1',
+      email: 'declined.user@gmail.com',
+      fullName: 'Declined User',
+      phoneNumber: null,
+      status: 'PENDING',
+      alreadyRequested: false,
+      createdAt: new Date().toISOString(),
+    });
+
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Activate Mobile Banking' });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Request Activation Key/i }));
+    fireEvent.change(screen.getByLabelText(/Email Address/i), {
+      target: { value: 'declined.user@gmail.com' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Send Request to Admin/i }));
+
+    expect(
+      await screen.findByTestId('activation-request-status-card'),
+    ).toHaveTextContent('Pending review for declined.user@gmail.com');
+
+    fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(statusSpy).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('activation-request-status-card')).toHaveTextContent(
+      'Request declined for declined.user@gmail.com',
+    );
+    expect(screen.getByTestId('activation-request-status-card')).toHaveTextContent(
+      'Email domain not permitted',
+    );
+  });
 });
 

@@ -1,10 +1,23 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiRequestError } from '@/services/apiClient';
 import { activationService } from '@/services/activationService';
 import { useAppStore } from '@/store/useAppStore';
 import type { AccessRequestStatusResult } from '@/types/api.types';
 
 type ActivationMode = 'activate' | 'request';
+
+function formatRequestTime(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) {
+    return iso;
+  }
+  return dt.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 export function ActivationScreen() {
   const {
@@ -23,10 +36,45 @@ export function ActivationScreen() {
   const [requestPhone, setRequestPhone] = useState('');
   const [requestStatusInfo, setRequestStatusInfo] =
     useState<AccessRequestStatusResult['request']>(null);
+  const requestStatusRef = useRef<AccessRequestStatusResult['request']>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(sessionNotice);
+
+  const applySyncedRequest = useCallback(
+    (
+      nextReq: NonNullable<AccessRequestStatusResult['request']>,
+      announceTransition: boolean,
+    ) => {
+      const prev = requestStatusRef.current;
+      const statusChanged = Boolean(prev && prev.status !== nextReq.status);
+      requestStatusRef.current = nextReq;
+      setRequestStatusInfo(nextReq);
+
+      if (announceTransition && statusChanged) {
+        if (nextReq.status === 'APPROVED') {
+          setError(null);
+          setInfo(
+            nextReq.userActivationStatus === 'ACTIVATED'
+              ? `Account for ${nextReq.email} is already activated. Sign in with your PIN.`
+              : `Request approved for ${nextReq.email}. Enter the activation key issued by the administrator under "Input Your Activation Key".`,
+          );
+        } else if (nextReq.status === 'REJECTED') {
+          setInfo(null);
+          setError(
+            `Request declined: ${nextReq.rejectionReason || 'Contact administrator.'}`,
+          );
+        }
+      }
+
+      if (nextReq.email) {
+        setIdentifier((prevId) => prevId || nextReq.email);
+        setRequestEmail((prevEmail) => prevEmail || nextReq.email);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     let active = true;
@@ -39,13 +87,7 @@ export function ActivationScreen() {
         if (!active || !res?.found || !res.request) {
           return;
         }
-        setRequestStatusInfo(res.request);
-        if (!identifier && res.request.email) {
-          setIdentifier(res.request.email);
-        }
-        if (!requestEmail && res.request.email) {
-          setRequestEmail(res.request.email);
-        }
+        applySyncedRequest(res.request, false);
       })
       .catch(() => {
         // Ignore background status lookup errors cleanly
@@ -54,7 +96,61 @@ export function ActivationScreen() {
     return () => {
       active = false;
     };
-  }, [installationId]);
+  }, [installationId, applySyncedRequest]);
+
+  // Synchronize pending activation request state automatically with the backend
+  useEffect(() => {
+    if (
+      requestStatusInfo?.status !== 'PENDING' ||
+      typeof activationService.getRequestStatus !== 'function'
+    ) {
+      return undefined;
+    }
+
+    let active = true;
+    const trackedEmail = requestStatusInfo.email;
+
+    const syncNow = () => {
+      if (!active) {
+        return;
+      }
+      activationService
+        .getRequestStatus({
+          email: trackedEmail || undefined,
+          installationId,
+        })
+        .then((res) => {
+          if (!active || !res?.found || !res.request) {
+            return;
+          }
+          applySyncedRequest(res.request, true);
+        })
+        .catch(() => {
+          // Non-blocking background sync
+        });
+    };
+
+    const interval = window.setInterval(syncNow, 5000);
+    const handleVisibleOrFocus = () => {
+      if (document.visibilityState !== 'hidden') {
+        syncNow();
+      }
+    };
+    window.addEventListener('focus', handleVisibleOrFocus);
+    document.addEventListener('visibilitychange', handleVisibleOrFocus);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', handleVisibleOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibleOrFocus);
+    };
+  }, [
+    requestStatusInfo?.status,
+    requestStatusInfo?.email,
+    installationId,
+    applySyncedRequest,
+  ]);
 
   async function handleActivateSubmit(event: FormEvent) {
     event.preventDefault();
@@ -135,7 +231,7 @@ export function ActivationScreen() {
         phoneNumber: cleanPhone || undefined,
         installationId,
       });
-      setRequestStatusInfo({
+      const nextReq: NonNullable<AccessRequestStatusResult['request']> = {
         id: res.id,
         email: res.email,
         fullName: res.fullName,
@@ -145,12 +241,17 @@ export function ActivationScreen() {
         rejectionReason: null,
         reviewedAt: null,
         createdAt: res.createdAt,
-      });
+      };
+      requestStatusRef.current = nextReq;
+      setRequestStatusInfo(nextReq);
       setIdentifier(res.email);
+      setRequestEmail(res.email);
       setInfo(
-        res.alreadyRequested
-          ? `Request already pending for ${res.email}. Wait for administrator approval and activation key.`
-          : `Access request sent to administrator for ${res.email}. Once approved, enter your activation key in "Input Your Activation Key".`,
+        res.status === 'APPROVED'
+          ? `An activation key has already been approved for ${res.email}. Enter your key under "Input Your Activation Key".`
+          : res.alreadyRequested
+            ? `Request already pending for ${res.email}. Wait for administrator approval and activation key.`
+            : `Access request sent to administrator for ${res.email}. Once approved, enter your activation key in "Input Your Activation Key".`,
       );
     } catch (err) {
       if (err instanceof ApiRequestError) {
@@ -167,8 +268,18 @@ export function ActivationScreen() {
     setError(null);
     setInfo(null);
 
-    const cleanEmail = (requestEmail || identifier).trim().toLowerCase();
-    if (!cleanEmail && !installationId) {
+    const typedRequestEmail = requestEmail.trim().toLowerCase();
+    if (typedRequestEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedRequestEmail)) {
+      setError('Enter a valid email address.');
+      return;
+    }
+
+    const fallbackIdentifierEmail = identifier.trim().toLowerCase();
+    const resolvedEmail =
+      typedRequestEmail ||
+      (fallbackIdentifierEmail.includes('@') ? fallbackIdentifierEmail : '');
+
+    if (!resolvedEmail && !installationId) {
       setError('Enter your email address first.');
       return;
     }
@@ -176,20 +287,25 @@ export function ActivationScreen() {
     setIsCheckingStatus(true);
     try {
       const res = await activationService.getRequestStatus({
-        email: cleanEmail.includes('@') ? cleanEmail : undefined,
+        email: resolvedEmail || undefined,
         installationId,
       });
       if (!res.found || !res.request) {
+        requestStatusRef.current = null;
         setRequestStatusInfo(null);
         setInfo('No request found for that email yet. Submit a request below.');
         return;
       }
 
+      requestStatusRef.current = res.request;
       setRequestStatusInfo(res.request);
+      setRequestEmail(res.request.email);
+      setIdentifier(res.request.email);
       if (res.request.status === 'APPROVED') {
-        setIdentifier(res.request.email);
         setInfo(
-          `Request approved for ${res.request.email}. Enter the activation key issued by the administrator under "Input Your Activation Key".`,
+          res.request.userActivationStatus === 'ACTIVATED'
+            ? `Account for ${res.request.email} is already activated. Sign in with your PIN.`
+            : `Request approved for ${res.request.email}. Enter the activation key issued by the administrator under "Input Your Activation Key".`,
         );
       } else if (res.request.status === 'REJECTED') {
         setError(
@@ -281,16 +397,83 @@ export function ActivationScreen() {
           </button>
         </div>
 
-        {requestStatusInfo && mode === 'activate' && requestStatusInfo.status === 'APPROVED' && (
-          <div className="rounded-xl bg-emerald-950/35 border border-emerald-900/60 px-3.5 py-2.5 text-xs text-emerald-200 space-y-0.5">
-            <p className="font-medium text-emerald-300">
-              Access approved for {requestStatusInfo.email}
+        {requestStatusInfo && (
+          <div
+            data-testid="activation-request-status-card"
+            className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
+              requestStatusInfo.status === 'APPROVED'
+                ? 'bg-emerald-950/35 border-emerald-900/60 text-emerald-200'
+                : requestStatusInfo.status === 'REJECTED'
+                  ? 'bg-red-950/35 border-red-900/60 text-red-200'
+                  : 'bg-amber-950/30 border-amber-900/50 text-amber-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold">
+                {requestStatusInfo.status === 'APPROVED'
+                  ? requestStatusInfo.userActivationStatus === 'ACTIVATED'
+                    ? `Account activated for ${requestStatusInfo.email}`
+                    : `Access approved for ${requestStatusInfo.email}`
+                  : requestStatusInfo.status === 'REJECTED'
+                    ? `Request declined for ${requestStatusInfo.email}`
+                    : `Pending review for ${requestStatusInfo.email}`}
+              </p>
+              <span className="shrink-0 uppercase tracking-wider text-[10px] font-bold px-1.5 py-0.5 rounded bg-black/40">
+                {requestStatusInfo.userActivationStatus === 'ACTIVATED'
+                  ? 'ACTIVATED'
+                  : requestStatusInfo.status}
+              </span>
+            </div>
+            <p className="text-[11px] opacity-85">
+              {requestStatusInfo.fullName}
+              {requestStatusInfo.phoneNumber
+                ? ` · Mobile: ${requestStatusInfo.phoneNumber}`
+                : ''}
+              {requestStatusInfo.createdAt
+                ? ` · ${formatRequestTime(requestStatusInfo.createdAt)}`
+                : ''}
             </p>
-            {requestStatusInfo.phoneNumber && (
-              <p className="text-emerald-200/80">
-                Assigned mobile: {requestStatusInfo.phoneNumber}
+            {requestStatusInfo.status === 'REJECTED' &&
+              requestStatusInfo.rejectionReason && (
+                <p className="text-[11px] text-red-300">
+                  Reason: {requestStatusInfo.rejectionReason}
+                </p>
+              )}
+            {requestStatusInfo.status === 'PENDING' && (
+              <p className="text-[11px] opacity-80">
+                Waiting for administrator approval. Status updates automatically.
               </p>
             )}
+            {requestStatusInfo.status === 'APPROVED' &&
+              requestStatusInfo.userActivationStatus === 'ACTIVATED' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    goToPinAuth(
+                      requestStatusInfo.phoneNumber || requestStatusInfo.email,
+                    )
+                  }
+                  className="inline-flex items-center font-semibold text-white underline underline-offset-4 pt-0.5"
+                >
+                  Sign in with PIN &rarr;
+                </button>
+              )}
+            {requestStatusInfo.status === 'APPROVED' &&
+              requestStatusInfo.userActivationStatus !== 'ACTIVATED' &&
+              mode === 'request' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIdentifier(requestStatusInfo.email);
+                    setMode('activate');
+                    setError(null);
+                    setInfo(null);
+                  }}
+                  className="inline-flex items-center font-semibold text-white underline underline-offset-4 pt-0.5"
+                >
+                  Enter Activation Key &rarr;
+                </button>
+              )}
           </div>
         )}
 
@@ -491,7 +674,14 @@ export function ActivationScreen() {
         <div className="pt-1 text-center">
           <button
             type="button"
-            onClick={() => goToPinAuth(identifier.includes('@') ? undefined : identifier.trim() || undefined)}
+            onClick={() =>
+              goToPinAuth(
+                identifier.trim() ||
+                  requestStatusInfo?.phoneNumber ||
+                  requestStatusInfo?.email ||
+                  undefined,
+              )
+            }
             className="text-xs text-neutral-400 hover:text-white underline underline-offset-4 transition-colors"
           >
             Already activated? Sign in with PIN

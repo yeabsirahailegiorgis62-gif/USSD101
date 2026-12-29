@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiRequestError } from '@/services/apiClient';
 import { adminService } from '@/services/adminService';
 import type {
@@ -18,7 +18,13 @@ import {
   StatusBadge,
 } from '../components/AdminUi';
 
-export function ActivationsPage() {
+interface ActivationsPageProps {
+  onPendingCountChange?: (count: number) => void;
+}
+
+export function ActivationsPage({
+  onPendingCountChange,
+}: ActivationsPageProps = {}) {
   const [items, setItems] = useState<AdminActivationItem[]>([]);
   const [meta, setMeta] = useState<PaginationMeta>({
     page: 1,
@@ -52,6 +58,13 @@ export function ActivationsPage() {
   const [copiedCode, setCopiedCode] = useState(false);
 
   const [requests, setRequests] = useState<AdminAccessRequestItem[]>([]);
+  const [requestMeta, setRequestMeta] = useState<PaginationMeta>({
+    page: 1,
+    limit: 20,
+    total: 0,
+    totalPages: 1,
+  });
+  const [requestSearch, setRequestSearch] = useState('');
   const [requestSummary, setRequestSummary] = useState({
     pending: 0,
     approved: 0,
@@ -59,6 +72,8 @@ export function ActivationsPage() {
   });
   const [requestStatusFilter, setRequestStatusFilter] = useState('PENDING');
   const [isLoadingRequests, setIsLoadingRequests] = useState(true);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const [requestNotice, setRequestNotice] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] =
     useState<AdminAccessRequestItem | null>(null);
@@ -71,33 +86,61 @@ export function ActivationsPage() {
   const [revokeReason, setRevokeReason] = useState('');
   const [revokeUserToo, setRevokeUserToo] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
+  const requestSeqRef = useRef(0);
+  const activationSeqRef = useRef(0);
 
-  const loadRequests = useCallback(async () => {
-    setIsLoadingRequests(true);
-    try {
-      const res = await adminService.listAccessRequests({
-        status: requestStatusFilter || undefined,
-        search,
-        page: 1,
-        limit: 20,
-      });
-      setRequests(res.items);
-      setRequestSummary(res.summary);
-    } catch (err) {
-      setError(
-        err instanceof ApiRequestError
-          ? err.message
-          : 'Unable to load customer access requests.',
-      );
-    } finally {
-      setIsLoadingRequests(false);
-    }
-  }, [requestStatusFilter, search]);
+  const loadRequests = useCallback(
+    async (page = 1, silent = false) => {
+      const seq = ++requestSeqRef.current;
+      if (!silent) {
+        setIsLoadingRequests(true);
+        setRequestError(null);
+      }
+      try {
+        const res = await adminService.listAccessRequests({
+          status: requestStatusFilter || undefined,
+          search: requestSearch,
+          page,
+          limit: 20,
+        });
+        if (seq !== requestSeqRef.current) {
+          return;
+        }
+        if (res.items.length === 0 && page > 1 && res.pagination.totalPages < page) {
+          await loadRequests(res.pagination.totalPages, silent);
+          return;
+        }
+        setRequests(res.items);
+        setRequestMeta(res.pagination);
+        setRequestSummary(res.summary);
+        onPendingCountChange?.(res.summary.pending);
+      } catch (err) {
+        if (seq !== requestSeqRef.current) {
+          return;
+        }
+        if (!silent) {
+          setRequestError(
+            err instanceof ApiRequestError
+              ? err.message
+              : 'Unable to load customer access requests.',
+          );
+        }
+      } finally {
+        if (seq === requestSeqRef.current && !silent) {
+          setIsLoadingRequests(false);
+        }
+      }
+    },
+    [requestStatusFilter, requestSearch, onPendingCountChange],
+  );
 
   const load = useCallback(
-    async (page = 1) => {
-      setIsLoading(true);
-      setError(null);
+    async (page = 1, silent = false) => {
+      const seq = ++activationSeqRef.current;
+      if (!silent) {
+        setIsLoading(true);
+        setError(null);
+      }
       try {
         const res = await adminService.listActivations({
           search,
@@ -105,31 +148,65 @@ export function ActivationsPage() {
           page,
           limit: 20,
         });
+        if (seq !== activationSeqRef.current) {
+          return;
+        }
+        if (res.items.length === 0 && page > 1 && res.pagination.totalPages < page) {
+          await load(res.pagination.totalPages, silent);
+          return;
+        }
         setItems(res.items);
         setMeta(res.pagination);
         if (res.summary) {
           setSummary(res.summary);
         }
       } catch (err) {
-        setError(
-          err instanceof ApiRequestError
-            ? err.message
-            : 'Unable to load activation records.',
-        );
+        if (seq !== activationSeqRef.current) {
+          return;
+        }
+        if (!silent) {
+          setError(
+            err instanceof ApiRequestError
+              ? err.message
+              : 'Unable to load activation records.',
+          );
+        }
       } finally {
-        setIsLoading(false);
+        if (seq === activationSeqRef.current && !silent) {
+          setIsLoading(false);
+        }
       }
     },
     [search, statusFilter],
   );
 
   useEffect(() => {
-    void load(1);
+    void load(1, false);
   }, [load]);
 
   useEffect(() => {
-    void loadRequests();
+    void loadRequests(1, false);
   }, [loadRequests]);
+
+  useEffect(() => {
+    const refreshSilently = () => {
+      if (document.visibilityState === 'hidden') {
+        return;
+      }
+      void loadRequests(requestMeta.page, true);
+      void load(meta.page, true);
+    };
+
+    const interval = window.setInterval(refreshSilently, 5000);
+    window.addEventListener('focus', refreshSilently);
+    document.addEventListener('visibilitychange', refreshSilently);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshSilently);
+      document.removeEventListener('visibilitychange', refreshSilently);
+    };
+  }, [loadRequests, load, requestMeta.page, meta.page]);
 
   const reloadCustomersDropdown = useCallback(() => {
     void adminService
@@ -157,7 +234,7 @@ export function ActivationsPage() {
       });
       setGenerated(created);
       setUserId('');
-      await load(1);
+      await load(1, false);
     } catch (err) {
       setError(
         err instanceof ApiRequestError
@@ -171,7 +248,8 @@ export function ActivationsPage() {
 
   async function handleApproveRequest(req: AdminAccessRequestItem) {
     setApprovingId(req.id);
-    setError(null);
+    setRequestError(null);
+    setRequestNotice(null);
     setCopiedCode(false);
     try {
       const res = await adminService.approveAccessRequest(req.id, { ttlHours });
@@ -181,10 +259,13 @@ export function ActivationsPage() {
         phoneNumber: res.phoneNumber,
         accountNumber: res.accountNumber,
       });
-      await Promise.all([load(1), loadRequests()]);
+      setRequestNotice(
+        `Activation key ${res.activation.activationCode} issued for ${res.email} (Mobile: ${res.phoneNumber}). Share it with the customer.`,
+      );
+      await Promise.all([load(1, true), loadRequests(requestMeta.page, true)]);
       reloadCustomersDropdown();
     } catch (err) {
-      setError(
+      setRequestError(
         err instanceof ApiRequestError
           ? err.message
           : 'Failed to approve request and issue activation key.',
@@ -199,16 +280,19 @@ export function ActivationsPage() {
       return;
     }
     setIsRejecting(true);
-    setError(null);
+    setRequestError(null);
+    setRequestNotice(null);
+    const rejectedEmail = rejectTarget.email;
     try {
       await adminService.rejectAccessRequest(rejectTarget.id, {
         reason: rejectReason.trim() || 'Declined from Admin Dashboard',
       });
       setRejectTarget(null);
       setRejectReason('');
-      await loadRequests();
+      setRequestNotice(`Access request declined for ${rejectedEmail}.`);
+      await loadRequests(requestMeta.page, true);
     } catch (err) {
-      setError(
+      setRequestError(
         err instanceof ApiRequestError
           ? err.message
           : 'Failed to reject access request.',
@@ -386,37 +470,79 @@ export function ActivationsPage() {
 
       {/* Customer Email Access Requests Queue */}
       <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-4 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              Customer Access Requests
-            </h2>
-            <p className="text-xs text-slate-500">
-              Approve email requests from new customers to issue a single-use activation key.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {[
-              { key: 'PENDING', label: `Pending (${requestSummary.pending})` },
-              { key: 'APPROVED', label: `Approved (${requestSummary.approved})` },
-              { key: 'REJECTED', label: `Rejected (${requestSummary.rejected})` },
-              { key: '', label: 'All' },
-            ].map((tab) => (
+        <div className="px-4 py-3.5 border-b border-slate-200 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Customer Access Requests
+              </h2>
+              <p className="text-xs text-slate-500">
+                Approve email requests from new customers to issue a single-use activation key.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {[
+                { key: 'PENDING', label: `Pending (${requestSummary.pending})` },
+                { key: 'APPROVED', label: `Approved (${requestSummary.approved})` },
+                { key: 'REJECTED', label: `Rejected (${requestSummary.rejected})` },
+                { key: '', label: 'All' },
+              ].map((tab) => (
+                <button
+                  key={tab.label}
+                  type="button"
+                  onClick={() => setRequestStatusFilter(tab.key)}
+                  className={`px-2.5 py-1 rounded-md border font-medium transition-colors ${
+                    requestStatusFilter === tab.key
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
               <button
-                key={tab.label}
                 type="button"
-                onClick={() => setRequestStatusFilter(tab.key)}
-                className={`px-2.5 py-1 rounded-md border font-medium transition-colors ${
-                  requestStatusFilter === tab.key
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                }`}
+                onClick={() => void loadRequests(requestMeta.page, false)}
+                className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-medium"
               >
-                {tab.label}
+                Refresh
               </button>
-            ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              aria-label="Search customer access requests"
+              placeholder="Search requester email, name, mobile, or device..."
+              value={requestSearch}
+              onChange={(e) => setRequestSearch(e.target.value)}
+              className="w-full sm:max-w-sm rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+            />
           </div>
         </div>
+
+        {requestError && (
+          <div className="p-3 border-b border-slate-200">
+            <ErrorBanner
+              message={requestError}
+              onRetry={() => void loadRequests(requestMeta.page, false)}
+            />
+          </div>
+        )}
+
+        {requestNotice && !requestError && (
+          <div className="mx-4 mt-3 rounded-lg bg-blue-50 border border-blue-200 px-3.5 py-2.5 text-xs text-blue-800 flex items-center justify-between gap-2">
+            <span>{requestNotice}</span>
+            <button
+              type="button"
+              onClick={() => setRequestNotice(null)}
+              className="text-[11px] font-medium underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {isLoadingRequests ? (
           <LoadingState label="Loading access requests..." />
@@ -426,82 +552,88 @@ export function ActivationsPage() {
             description="New email requests submitted from the customer portal will appear here."
           />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">
-                <tr>
-                  <th className="px-4 py-2.5">Requester Email</th>
-                  <th className="px-4 py-2.5">Name / Mobile</th>
-                  <th className="px-4 py-2.5">Status</th>
-                  <th className="px-4 py-2.5">Requested</th>
-                  <th className="px-4 py-2.5 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {requests.map((req) => (
-                  <tr key={req.id} className="hover:bg-slate-50/60">
-                    <td className="px-4 py-3 font-medium text-slate-900">
-                      {req.email}
-                      {req.installationId && (
-                        <p className="text-[11px] font-mono text-slate-400">
-                          Device: {req.installationId.slice(0, 12)}
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-slate-700">
-                      <p className="font-medium">{req.fullName}</p>
-                      <p className="text-slate-500">
-                        {req.user?.phoneNumber || req.phoneNumber || 'Auto-assigned on approval'}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3">
-                      <StatusBadge status={req.status} />
-                      {req.rejectionReason && (
-                        <p className="text-[11px] text-red-600 mt-1">
-                          {req.rejectionReason}
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-slate-500">
-                      {formatDateTime(req.createdAt)}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {req.status === 'PENDING' ? (
-                        <div className="inline-flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={approvingId === req.id}
-                            onClick={() => void handleApproveRequest(req)}
-                            className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-medium"
-                          >
-                            {approvingId === req.id
-                              ? 'Issuing...'
-                              : 'Issue Activation Key'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRejectReason('');
-                              setRejectTarget(req);
-                            }}
-                            className="px-2.5 py-1.5 rounded-md border border-slate-200 text-red-600 hover:bg-red-50 font-medium"
-                          >
-                            Reject
-                          </button>
-                        </div>
-                      ) : req.user ? (
-                        <span className="text-slate-500">
-                          Customer: {req.user.activationStatus}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">Reviewed</span>
-                      )}
-                    </td>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600 uppercase">
+                  <tr>
+                    <th className="px-4 py-2.5">Requester Email</th>
+                    <th className="px-4 py-2.5">Name / Mobile</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5">Requested</th>
+                    <th className="px-4 py-2.5 text-right">Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {requests.map((req) => (
+                    <tr key={req.id} className="hover:bg-slate-50/60">
+                      <td className="px-4 py-3 font-medium text-slate-900">
+                        {req.email}
+                        {req.installationId && (
+                          <p className="text-[11px] font-mono text-slate-400">
+                            Device: {req.installationId.slice(0, 12)}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">
+                        <p className="font-medium">{req.fullName}</p>
+                        <p className="text-slate-500">
+                          {req.user?.phoneNumber || req.phoneNumber || 'Auto-assigned on approval'}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <StatusBadge status={req.status} />
+                        {req.rejectionReason && (
+                          <p className="text-[11px] text-red-600 mt-1">
+                            {req.rejectionReason}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-slate-500">
+                        {formatDateTime(req.createdAt)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {req.status === 'PENDING' ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={approvingId === req.id}
+                              onClick={() => void handleApproveRequest(req)}
+                              className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-medium"
+                            >
+                              {approvingId === req.id
+                                ? 'Issuing...'
+                                : 'Issue Activation Key'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectReason('');
+                                setRejectTarget(req);
+                              }}
+                              className="px-2.5 py-1.5 rounded-md border border-slate-200 text-red-600 hover:bg-red-50 font-medium"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        ) : req.user ? (
+                          <span className="text-slate-500">
+                            Customer: {req.user.activationStatus}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Reviewed</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <PaginationBar
+              meta={requestMeta}
+              onPageChange={(p) => void loadRequests(p, false)}
+            />
+          </>
         )}
       </div>
 

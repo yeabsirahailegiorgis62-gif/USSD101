@@ -25,6 +25,7 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
   const custPin = '4321';
   const reqCustomerEmail = 'req-new-user@simulator.local';
   const rejectRequestEmail = 'req-reject@simulator.local';
+  const raceRequestEmail = 'race-user@simulator.local';
 
   let adminId: string;
   let custId: string;
@@ -59,12 +60,12 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
 
     // Clean up any leftover test data
     await prisma.accessRequest.deleteMany({
-      where: { email: { in: [reqCustomerEmail, rejectRequestEmail] } },
+      where: { email: { in: [reqCustomerEmail, rejectRequestEmail, raceRequestEmail] } },
     });
     const leftovers = await prisma.user.findMany({
       where: {
         OR: [
-          { email: { in: [adminEmail, reqCustomerEmail, rejectRequestEmail] } },
+          { email: { in: [adminEmail, reqCustomerEmail, rejectRequestEmail, raceRequestEmail] } },
           { phoneNumber: { in: [adminPhone, custPhone] } },
         ],
       },
@@ -234,7 +235,7 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       ...extraActivationIds,
     ].filter(Boolean) as string[];
     await prisma.accessRequest.deleteMany({
-      where: { email: { in: [reqCustomerEmail, rejectRequestEmail] } },
+      where: { email: { in: [reqCustomerEmail, rejectRequestEmail, raceRequestEmail] } },
     });
     if (ids.length > 0 || targetIds.length > 0) {
       await prisma.adminAuditLog.deleteMany({
@@ -656,6 +657,35 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       expect(dupReqRes.body.data.alreadyRequested).toBe(true);
       expect(dupReqRes.body.data.id).toBe(createdReqId);
 
+      // Admin dashboard exposes live pending access requests count
+      const dashPendingRes = await request(app.getHttpServer())
+        .get('/api/admin/dashboard')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      expect(dashPendingRes.body.data.metrics.pendingAccessRequests).toBeGreaterThanOrEqual(1);
+      expect(
+        dashPendingRes.body.data.recentAccessRequests.some(
+          (r: { id: string }) => r.id === createdReqId,
+        ),
+      ).toBe(true);
+
+      // Concurrent duplicate requests with whitespace/mixed-case create exactly one PENDING row
+      const [r1, r2] = await Promise.all([
+        request(app.getHttpServer())
+          .post('/api/activation/request')
+          .send({ email: `  ${raceRequestEmail.toUpperCase()}  `, installationId: 'race-inst' })
+          .expect(201),
+        request(app.getHttpServer())
+          .post('/api/activation/request')
+          .send({ email: raceRequestEmail, fullName: 'Race Tester', installationId: 'race-inst' })
+          .expect(201),
+      ]);
+      expect(r1.body.data.id).toBe(r2.body.data.id);
+      const raceRows = await prisma.accessRequest.findMany({
+        where: { email: raceRequestEmail, status: 'PENDING' },
+      });
+      expect(raceRows).toHaveLength(1);
+
       // Admin sees pending request
       const listRes = await request(app.getHttpServer())
         .get('/api/admin/access-requests?status=PENDING')
@@ -682,12 +712,36 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       expect(assignedPhone).toMatch(/^09\d{8}$/);
       expect(approveRes.body.data.accountNumber).toMatch(/^1000\d{9}$/);
 
+      // Admin can search access requests by assigned customer phone number too
+      const searchApprovedByPhone = await request(app.getHttpServer())
+        .get(`/api/admin/access-requests?status=APPROVED&search=${assignedPhone}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      expect(
+        searchApprovedByPhone.body.data.items.some(
+          (item: { id: string }) => item.id === createdReqId,
+        ),
+      ).toBe(true);
+
       // Re-approving same request returns 409 Conflict
       await request(app.getHttpServer())
         .post(`/api/admin/access-requests/${createdReqId}/approve`)
         .set('Authorization', `Bearer ${adminToken}`)
         .send({ ttlHours: 24 })
         .expect(409);
+
+      // Re-submitting access request while an approved AVAILABLE key is active returns APPROVED without creating a duplicate PENDING row
+      const repeatAfterApprove = await request(app.getHttpServer())
+        .post('/api/activation/request')
+        .send({ email: reqCustomerEmail, installationId: 'req-install-1' })
+        .expect(201);
+      expect(repeatAfterApprove.body.data.id).toBe(createdReqId);
+      expect(repeatAfterApprove.body.data.status).toBe('APPROVED');
+      expect(repeatAfterApprove.body.data.alreadyRequested).toBe(true);
+      const dupPendingCheck = await prisma.accessRequest.findMany({
+        where: { email: reqCustomerEmail, status: 'PENDING' },
+      });
+      expect(dupPendingCheck).toHaveLength(0);
 
       // Public status check reports APPROVED safely WITHOUT exposing plaintext key
       const statusRes = await request(app.getHttpServer())
@@ -749,6 +803,23 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
         .expect(200);
       expect(rejectRes.body.data.status).toBe('REJECTED');
       expect(rejectRes.body.data.rejectionReason).toBe('Unrecognized email');
+
+      // Public request-status reflects REJECTED + reason cleanly
+      const rejStatusRes = await request(app.getHttpServer())
+        .get(`/api/activation/request-status?email=${encodeURIComponent(rejectRequestEmail)}`)
+        .expect(200);
+      expect(rejStatusRes.body.data.found).toBe(true);
+      expect(rejStatusRes.body.data.request.status).toBe('REJECTED');
+      expect(rejStatusRes.body.data.request.rejectionReason).toBe('Unrecognized email');
+
+      // Re-requesting after rejection creates a fresh PENDING request cleanly
+      const reReqAfterReject = await request(app.getHttpServer())
+        .post('/api/activation/request')
+        .send({ email: rejectRequestEmail, fullName: 'Retry Applicant' })
+        .expect(201);
+      expect(reReqAfterReject.body.data.status).toBe('PENDING');
+      expect(reReqAfterReject.body.data.alreadyRequested).toBe(false);
+      expect(reReqAfterReject.body.data.id).not.toBe(rejectedReqId);
 
       // Audit logs captured approval/rejection without leaking activation key
       const reqAuditLogs = await request(app.getHttpServer())

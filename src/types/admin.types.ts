@@ -39,8 +39,18 @@ export interface AdminDashboardData {
     totalAccounts: number;
     totalSuccessfulTransfers: number;
     totalTransferValue: string;
+    pendingAccessRequests?: number;
     currency: string;
   };
+  recentAccessRequests?: Array<{
+    id: string;
+    email: string;
+    fullName: string;
+    phoneNumber: string | null;
+    installationId: string | null;
+    status: 'PENDING' | 'APPROVED' | 'REJECTED';
+    createdAt: string;
+  }>;
   recentTransactions: Array<{
     id: string;
     referenceNumber: string;

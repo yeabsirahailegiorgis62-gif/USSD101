@@ -22,12 +22,14 @@ const NAV_ITEMS: Array<{ id: AdminSection; label: string; path: string }> = [
 
 interface AdminLayoutProps {
   activeSection: AdminSection;
+  pendingRequestsCount?: number;
   onNavigate: (section: AdminSection, path: string) => void;
   children: ReactNode;
 }
 
 export function AdminLayout({
   activeSection,
+  pendingRequestsCount = 0,
   onNavigate,
   children,
 }: AdminLayoutProps) {
@@ -82,13 +84,25 @@ export function AdminLayout({
                   onNavigate(item.id, item.path);
                   setSidebarOpen(false);
                 }}
-                className={`w-full flex items-center px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                   isActive
                     ? 'bg-blue-600 text-white'
                     : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
                 }`}
               >
-                {item.label}
+                <span>{item.label}</span>
+                {item.id === 'activations' && pendingRequestsCount > 0 && (
+                  <span
+                    aria-label={`${pendingRequestsCount} pending activation requests`}
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                      isActive
+                        ? 'bg-white text-blue-700'
+                        : 'bg-amber-400 text-slate-950'
+                    }`}
+                  >
+                    {pendingRequestsCount}
+                  </span>
+                )}
               </button>
             );
           })}

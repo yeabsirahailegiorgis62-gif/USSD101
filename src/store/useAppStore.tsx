@@ -240,7 +240,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const goToPinAuth = useCallback((phone?: string, notice?: string) => {
     if (phone) {
       setPhoneNumber(phone);
-      setStoredPhone(phone);
+      if (/^09\d{8}$/.test(phone)) {
+        setStoredPhone(phone);
+      }
     }
     setSessionNotice(notice ?? null);
     setRoute('PIN_AUTH');

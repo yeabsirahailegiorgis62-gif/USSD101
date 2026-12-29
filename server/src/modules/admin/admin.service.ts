@@ -111,6 +111,8 @@ export class AdminService {
       recentTransactions,
       recentActivations,
       recentMessages,
+      pendingAccessRequests,
+      recentAccessRequests,
     ] = await Promise.all([
       this.prisma.user.count({ where: { role: UserRole.DEMO_USER } }),
       this.prisma.user.count({
@@ -183,6 +185,23 @@ export class AdminService {
           transaction: { select: { referenceNumber: true } },
         },
       }),
+      this.prisma.accessRequest.count({
+        where: { status: AccessRequestStatus.PENDING },
+      }),
+      this.prisma.accessRequest.findMany({
+        where: { status: AccessRequestStatus.PENDING },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          phoneNumber: true,
+          installationId: true,
+          status: true,
+          createdAt: true,
+        },
+      }),
     ]);
 
     const totalTransferValue = (
@@ -198,6 +217,7 @@ export class AdminService {
         totalAccounts,
         totalSuccessfulTransfers: transferAgg._count.id,
         totalTransferValue,
+        pendingAccessRequests,
         currency: 'ETB',
       },
       recentTransactions: recentTransactions.map((tx) => ({
@@ -215,6 +235,7 @@ export class AdminService {
         messageBody: normalizeNotificationBody(msg.messageBody),
         referenceNumber: msg.transaction?.referenceNumber ?? null,
       })),
+      recentAccessRequests,
     };
   }
 
@@ -650,6 +671,17 @@ export class AdminService {
               { fullName: { contains: search, mode: 'insensitive' } },
               { phoneNumber: { contains: search, mode: 'insensitive' } },
               { installationId: { contains: search, mode: 'insensitive' } },
+              {
+                user: {
+                  is: {
+                    OR: [
+                      { email: { contains: search, mode: 'insensitive' } },
+                      { phoneNumber: { contains: search, mode: 'insensitive' } },
+                      { fullName: { contains: search, mode: 'insensitive' } },
+                    ],
+                  },
+                },
+              },
             ],
           }
         : {}),
@@ -755,9 +787,40 @@ export class AdminService {
             'Email belongs to an administrative or system account',
           );
         }
+        if (user.activationStatus === ActivationStatus.SUSPENDED) {
+          throw new ConflictException('Customer account is suspended');
+        }
         if (user.activationStatus === ActivationStatus.ACTIVATED) {
           throw new ConflictException('User account is already activated');
         }
+        if (
+          user.activationStatus === ActivationStatus.REVOKED ||
+          user.activationStatus === ActivationStatus.EXPIRED
+        ) {
+          user = await tx.user.update({
+            where: { id: user.id },
+            data: {
+              activationStatus: ActivationStatus.PENDING,
+              fullName: req.fullName,
+              pinHash: null,
+              failedPinAttempts: 0,
+              lockedUntil: null,
+            },
+            include: { accounts: { orderBy: { createdAt: 'asc' }, take: 1 } },
+          });
+        }
+        // Supersede any older unredeemed activation codes bound to this customer
+        await tx.activation.updateMany({
+          where: {
+            userId: user.id,
+            status: { in: [ActivationStatus.GENERATED, ActivationStatus.AVAILABLE] },
+          },
+          data: {
+            status: ActivationStatus.REVOKED,
+            revokedAt: now,
+            revokedReason: 'Superseded by new approved access request',
+          },
+        });
       } else {
         let assignedPhone = req.phoneNumber?.trim() || null;
         if (assignedPhone) {
