@@ -177,6 +177,72 @@ async function main(): Promise<void> {
     },
   });
 
+  // 5. Idempotent pre-activated demo customer account (0911070816 / PIN 4767)
+  const quickPinHash = await bcrypt.hash('4767', saltRounds);
+  const quickUser = await prisma.user.upsert({
+    where: { phoneNumber: '0911070816' },
+    update: {
+      fullName: 'Demo User',
+      pinHash: quickPinHash,
+      role: UserRole.DEMO_USER,
+      activationStatus: ActivationStatus.ACTIVATED,
+      failedPinAttempts: 0,
+      lockedUntil: null,
+    },
+    create: {
+      fullName: 'Demo User',
+      phoneNumber: '0911070816',
+      pinHash: quickPinHash,
+      role: UserRole.DEMO_USER,
+      activationStatus: ActivationStatus.ACTIVATED,
+    },
+  });
+
+  await prisma.account.upsert({
+    where: { accountNumber: '1000911070816' },
+    update: {
+      userId: quickUser.id,
+      accountType: AccountType.SAVING,
+      isActive: true,
+    },
+    create: {
+      userId: quickUser.id,
+      accountNumber: '1000911070816',
+      accountType: AccountType.SAVING,
+      balance: '25000.00',
+      currency: 'ETB',
+      isActive: true,
+    },
+  });
+
+  const existingQuickAct = await prisma.activation.findFirst({
+    where: { userId: quickUser.id, status: ActivationStatus.ACTIVATED },
+  });
+  if (!existingQuickAct) {
+    await prisma.activation.upsert({
+      where: {
+        activationCodeHash:
+          '7c6c2d4c5fdcda12ee8c294d0eccf2123cbca9dde8b30d959e4f4793c65593ed',
+      },
+      update: {
+        userId: quickUser.id,
+        phoneNumber: '0911070816',
+        status: ActivationStatus.ACTIVATED,
+      },
+      create: {
+        activationCodeHash:
+          '7c6c2d4c5fdcda12ee8c294d0eccf2123cbca9dde8b30d959e4f4793c65593ed',
+        phoneNumber: '0911070816',
+        intendedFullName: 'Demo User',
+        status: ActivationStatus.ACTIVATED,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        usedAt: new Date(),
+        activatedAt: new Date(),
+        userId: quickUser.id,
+      },
+    });
+  }
+
   console.log('Seed completed for demo customer:', demoUser.fullName, demoUser.phoneNumber);
 }
 
