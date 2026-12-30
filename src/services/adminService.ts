@@ -1,9 +1,7 @@
 import type {
-  AdminAccessRequestsResult,
   AdminAccountDetail,
   AdminAccountItem,
   AdminActivationItem,
-  AdminApprovedAccessRequest,
   AdminAuditLogItem,
   AdminCustomerDetail,
   AdminCustomerItem,
@@ -84,6 +82,13 @@ export const adminService = {
     });
   },
 
+  deactivateCustomer(id: string, payload: { reason?: string } = {}) {
+    return adminApiRequest(`/admin/customers/${id}/deactivate`, {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
   listActivations(params: {
     search?: string;
     status?: string;
@@ -94,6 +99,8 @@ export const adminService = {
   },
 
   generateActivation(payload: {
+    phoneNumber?: string;
+    fullName?: string;
     userId?: string;
     ttlHours?: number;
   }): Promise<AdminGeneratedActivation> {
@@ -108,32 +115,6 @@ export const adminService = {
     payload: { reason?: string; revokeUser?: boolean },
   ) {
     return adminApiRequest(`/admin/activations/${id}/revoke`, {
-      method: 'POST',
-      body: payload,
-    });
-  },
-
-  listAccessRequests(params: {
-    search?: string;
-    status?: string;
-    page?: number;
-    limit?: number;
-  }): Promise<AdminAccessRequestsResult> {
-    return adminApiRequest(`/admin/access-requests${toQueryString(params)}`);
-  },
-
-  approveAccessRequest(
-    id: string,
-    payload: { ttlHours?: number; initialBalance?: string } = {},
-  ): Promise<AdminApprovedAccessRequest> {
-    return adminApiRequest(`/admin/access-requests/${id}/approve`, {
-      method: 'POST',
-      body: payload,
-    });
-  },
-
-  rejectAccessRequest(id: string, payload: { reason?: string } = {}) {
-    return adminApiRequest(`/admin/access-requests/${id}/reject`, {
       method: 'POST',
       body: payload,
     });

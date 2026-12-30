@@ -20,7 +20,6 @@ import { ActivationService } from './activation.service';
 import {
   ActivateDto,
   GenerateActivationDto,
-  RequestAccessDto,
   RevokeActivationDto,
   VerifyActivationDto,
 } from './dto/activation.dto';
@@ -28,27 +27,6 @@ import {
 @Controller('activation')
 export class ActivationController {
   constructor(private readonly activationService: ActivationService) {}
-
-  @Post('request')
-  @HttpCode(HttpStatus.CREATED)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
-  async requestAccess(@Body() dto: RequestAccessDto) {
-    const result = await this.activationService.requestAccess(dto);
-    return okResponse('Access request submitted', result);
-  }
-
-  @Get('request-status')
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
-  async requestStatus(
-    @Query('email') email?: string,
-    @Query('installationId') installationId?: string,
-  ) {
-    const result = await this.activationService.getRequestStatus({
-      email,
-      installationId,
-    });
-    return okResponse('Access request status retrieved', result);
-  }
 
   @Post('generate')
   @UseGuards(AdminAuthGuard)
@@ -105,4 +83,3 @@ export class ActivationController {
     return okResponse('Activation revoked', result);
   }
 }
-

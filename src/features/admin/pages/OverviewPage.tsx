@@ -11,15 +11,7 @@ import {
   StatusBadge,
 } from '../components/AdminUi';
 
-interface OverviewPageProps {
-  onOpenActivations?: () => void;
-  onPendingCountChange?: (count: number) => void;
-}
-
-export function OverviewPage({
-  onOpenActivations,
-  onPendingCountChange,
-}: OverviewPageProps = {}) {
+export function OverviewPage() {
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -32,7 +24,6 @@ export function OverviewPage({
     try {
       const res = await adminService.getDashboard();
       setData(res);
-      onPendingCountChange?.(res.metrics.pendingAccessRequests ?? 0);
     } catch (err) {
       if (!silent) {
         setError(
@@ -46,7 +37,7 @@ export function OverviewPage({
         setIsLoading(false);
       }
     }
-  }, [onPendingCountChange]);
+  }, []);
 
   useEffect(() => {
     void load(false);
@@ -78,8 +69,6 @@ export function OverviewPage({
   }
 
   const m = data.metrics;
-  const pendingRequests = data.recentAccessRequests ?? [];
-  const pendingRequestCount = m.pendingAccessRequests ?? pendingRequests.length;
   const statCards = [
     { label: 'Total Customers', value: String(m.totalCustomers) },
     { label: 'Active Customers', value: String(m.activeCustomers), accent: 'text-emerald-700' },
@@ -107,35 +96,6 @@ export function OverviewPage({
           Refresh
         </button>
       </div>
-
-      {pendingRequestCount > 0 && (
-        <div
-          data-testid="overview-pending-requests-banner"
-          className="rounded-xl bg-amber-50 border border-amber-200 p-4 flex flex-wrap items-center justify-between gap-3"
-        >
-          <div className="space-y-1">
-            <p className="text-sm font-semibold text-amber-950">
-              {pendingRequestCount} Pending Customer Activation Request
-              {pendingRequestCount === 1 ? '' : 's'}
-            </p>
-            <p className="text-xs text-amber-800">
-              {pendingRequests
-                .slice(0, 3)
-                .map((r) => `${r.fullName} (${r.email})`)
-                .join(' · ')}
-            </p>
-          </div>
-          {onOpenActivations && (
-            <button
-              type="button"
-              onClick={onOpenActivations}
-              className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-            >
-              Review &amp; Issue Activation Keys &rarr;
-            </button>
-          )}
-        </div>
-      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {statCards.map((card) => (
@@ -208,10 +168,10 @@ export function OverviewPage({
                 >
                   <div className="min-w-0">
                     <p className="font-medium text-slate-900 truncate">
-                      {act.user?.fullName ?? 'Unbound Activation Code'}
+                      {act.user?.fullName ?? act.intendedFullName ?? act.phoneNumber ?? 'Phone Activation'}
                     </p>
                     <p className="text-slate-500 mt-0.5">
-                      {act.user?.phoneNumber ?? act.id.slice(0, 8)} &middot;{' '}
+                      {act.phoneNumber ?? act.user?.phoneNumber ?? act.id.slice(0, 8)} &middot;{' '}
                       {formatDateTime(act.createdAt)}
                     </p>
                   </div>

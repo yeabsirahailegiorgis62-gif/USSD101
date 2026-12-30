@@ -121,9 +121,10 @@ See [ADMIN_DASHBOARD.md](ADMIN_DASHBOARD.md) for provisioning, RBAC, and audit l
 | `GET` | `/api/admin/customers` | `ACTIVATION_ADMIN` JWT | Paginated customer search (`?search=&status=&page=&limit=`). |
 | `GET` | `/api/admin/customers/:id` | `ACTIVATION_ADMIN` JWT | Returns customer profile, accounts, transactions, activations, and messages. |
 | `PATCH` | `/api/admin/customers/:id/status` | `ACTIVATION_ADMIN` JWT | Suspends or reactivates a customer with mandatory `reason`; revokes active sessions on suspend. |
-| `GET` | `/api/admin/activations` | `ACTIVATION_ADMIN` JWT | Normalizes expired unused codes to `EXPIRED`, lists activation code lifecycle records without hashes (`?search=&status=&page=&limit=`), and returns `summary` counts (`available`, `activated`, `expired`, `revoked`). |
-| `POST` | `/api/admin/activations/generate` | `ACTIVATION_ADMIN` JWT | Generates a single-use activation code and records `ACTIVATION_GENERATED` audit log. |
-| `POST` | `/api/admin/activations/:id/revoke` | `ACTIVATION_ADMIN` JWT | Revokes an eligible activation code (`400` if already `REVOKED`) and records `ACTIVATION_REVOKED` audit log. |
+| `POST` | `/api/admin/customers/:id/deactivate` | `ACTIVATION_ADMIN` JWT | Deactivates an activated account (`activationStatus = REVOKED`), revokes activation codes, invalidates sessions, cancels USSD sessions, and logs `CUSTOMER_DEACTIVATED`. |
+| `GET` | `/api/admin/activations` | `ACTIVATION_ADMIN` JWT | Normalizes expired unused codes to `EXPIRED`, lists activation code lifecycle records by phone number without hashes (`?search=&status=&page=&limit=`), and returns `summary` counts (`available`, `activated`, `expired`, `revoked`). |
+| `POST` | `/api/admin/activations/generate` | `ACTIVATION_ADMIN` JWT | Generates a single-use phone-bound activation code (optional `fullName`, default 24h TTL; rejects duplicate/activated phones with `409`) and records `ACTIVATION_GENERATED` audit log. |
+| `POST` | `/api/admin/activations/:id/revoke` | `ACTIVATION_ADMIN` JWT | Revokes an eligible unused activation code (`400` if already `REVOKED`) and records `ACTIVATION_REVOKED` audit log. |
 | `GET` | `/api/admin/accounts` | `ACTIVATION_ADMIN` JWT | Paginated account directory (`?search=&isActive=&page=&limit=`). |
 | `GET` | `/api/admin/accounts/:id` | `ACTIVATION_ADMIN` JWT | Returns account details, recent ledger entries, and recent balance adjustments including `actorRole`, `actorIdentifier`, and `actorUser`. |
 | `POST` | `/api/admin/accounts/:id/adjust` | `ACTIVATION_ADMIN` JWT | Executes an atomic, idempotent, `FOR UPDATE` row-locked `CREDIT`/`DEBIT` with `LedgerEntry`, `AccountAdjustment` (`actorRole: ADMIN`), and `AdminAuditLog`. |

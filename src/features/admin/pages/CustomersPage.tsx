@@ -38,6 +38,10 @@ export function CustomersPage() {
     useState<AdminCustomerDetail | null>(null);
   const [statusReason, setStatusReason] = useState('');
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  const [deactivateTarget, setDeactivateTarget] =
+    useState<AdminCustomerDetail | null>(null);
+  const [deactivateReason, setDeactivateReason] = useState('');
+  const [isDeactivating, setIsDeactivating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const load = useCallback(
@@ -118,6 +122,33 @@ export function CustomersPage() {
       );
     } finally {
       setIsUpdatingStatus(false);
+    }
+  }
+
+  async function handleDeactivateCustomer() {
+    if (!deactivateTarget) {
+      return;
+    }
+
+    setIsDeactivating(true);
+    setActionError(null);
+    try {
+      await adminService.deactivateCustomer(deactivateTarget.id, {
+        reason: deactivateReason.trim() || 'Deactivated by administrator',
+      });
+      const refreshed = await adminService.getCustomer(deactivateTarget.id);
+      setSelectedDetail(refreshed);
+      setDeactivateTarget(null);
+      setDeactivateReason('');
+      await load(meta.page);
+    } catch (err) {
+      setActionError(
+        err instanceof ApiRequestError
+          ? err.message
+          : 'Failed to deactivate customer account.',
+      );
+    } finally {
+      setIsDeactivating(false);
     }
   }
 
@@ -235,25 +266,41 @@ export function CustomersPage() {
                   {formatDateTime(selectedDetail.createdAt)}
                 </p>
               </div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <StatusBadge status={selectedDetail.activationStatus} />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActionError(null);
-                    setStatusReason('');
-                    setStatusModalTarget(selectedDetail);
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium text-white ${
-                    selectedDetail.activationStatus === 'SUSPENDED'
-                      ? 'bg-emerald-600 hover:bg-emerald-700'
-                      : 'bg-red-600 hover:bg-red-700'
-                  }`}
-                >
-                  {selectedDetail.activationStatus === 'SUSPENDED'
-                    ? 'Reactivate Customer'
-                    : 'Suspend Customer'}
-                </button>
+                {(selectedDetail.activationStatus === 'ACTIVATED' ||
+                  selectedDetail.activationStatus === 'SUSPENDED') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionError(null);
+                      setStatusReason('');
+                      setStatusModalTarget(selectedDetail);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium text-white ${
+                      selectedDetail.activationStatus === 'SUSPENDED'
+                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                        : 'bg-amber-600 hover:bg-amber-700'
+                    }`}
+                  >
+                    {selectedDetail.activationStatus === 'SUSPENDED'
+                      ? 'Reactivate Customer'
+                      : 'Suspend Customer'}
+                  </button>
+                )}
+                {selectedDetail.activationStatus !== 'REVOKED' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionError(null);
+                      setDeactivateReason('');
+                      setDeactivateTarget(selectedDetail);
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-red-600 hover:bg-red-700"
+                  >
+                    Deactivate Account
+                  </button>
+                )}
               </div>
             </div>
 
@@ -377,6 +424,55 @@ export function CustomersPage() {
                 }`}
               >
                 {isUpdatingStatus ? 'Applying...' : 'Confirm Status Change'}
+              </button>
+            </div>
+          </div>
+        </AdminModal>
+      )}
+      {deactivateTarget && (
+        <AdminModal
+          title="Deactivate Customer Account"
+          onClose={() => setDeactivateTarget(null)}
+        >
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600">
+              Deactivate{' '}
+              <strong className="text-slate-900">{deactivateTarget.fullName}</strong> (
+              <span className="font-mono">{deactivateTarget.phoneNumber}</span>)? All
+              active sessions will be terminated and a new activation code will be required to reactivate.
+            </p>
+            <div>
+              <label
+                htmlFor="customer-deactivate-reason"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Reason
+              </label>
+              <input
+                id="customer-deactivate-reason"
+                type="text"
+                value={deactivateReason}
+                onChange={(e) => setDeactivateReason(e.target.value)}
+                placeholder="Reason for deactivation..."
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+            {actionError && <ErrorBanner message={actionError} />}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeactivateTarget(null)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeactivating}
+                onClick={() => void handleDeactivateCustomer()}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium disabled:opacity-60"
+              >
+                {isDeactivating ? 'Deactivating...' : 'Confirm Deactivate'}
               </button>
             </div>
           </div>

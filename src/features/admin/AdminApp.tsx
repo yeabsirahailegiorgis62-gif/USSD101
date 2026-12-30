@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { adminService } from '@/services/adminService';
 import { AdminAuthProvider, useAdminAuth } from './AdminAuthContext';
 import { AdminLayout, type AdminSection } from './AdminLayout';
 import { AdminLoginPage } from './AdminLoginPage';
@@ -26,24 +25,6 @@ function AdminRouter() {
   const [section, setSection] = useState<AdminSection>(() =>
     resolveSectionFromPath(window.location.pathname),
   );
-  const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
-
-  const refreshPendingRequestsCount = useCallback(async () => {
-    if (!admin) {
-      setPendingRequestsCount(0);
-      return;
-    }
-    try {
-      const res = await adminService.listAccessRequests({
-        status: 'PENDING',
-        page: 1,
-        limit: 1,
-      });
-      setPendingRequestsCount(res.summary.pending ?? 0);
-    } catch {
-      // Non-blocking badge refresh
-    }
-  }, [admin]);
 
   useEffect(() => {
     function handlePopState() {
@@ -52,34 +33,6 @@ function AdminRouter() {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
-
-  useEffect(() => {
-    if (!admin) {
-      setPendingRequestsCount(0);
-      return undefined;
-    }
-    void refreshPendingRequestsCount();
-    if (section === 'overview' || section === 'activations') {
-      return undefined;
-    }
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
-        void refreshPendingRequestsCount();
-      }
-    }, 10000);
-    const onFocus = () => {
-      if (document.visibilityState !== 'hidden') {
-        void refreshPendingRequestsCount();
-      }
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onFocus);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onFocus);
-    };
-  }, [admin, section, refreshPendingRequestsCount]);
 
   const navigate = useCallback((nextSection: AdminSection, path: string) => {
     if (window.location.pathname !== path) {
@@ -101,21 +54,10 @@ function AdminRouter() {
   }
 
   return (
-    <AdminLayout
-      activeSection={section}
-      pendingRequestsCount={pendingRequestsCount}
-      onNavigate={navigate}
-    >
-      {section === 'overview' && (
-        <OverviewPage
-          onOpenActivations={() => navigate('activations', '/admin/activations')}
-          onPendingCountChange={setPendingRequestsCount}
-        />
-      )}
+    <AdminLayout activeSection={section} onNavigate={navigate}>
+      {section === 'overview' && <OverviewPage />}
       {section === 'customers' && <CustomersPage />}
-      {section === 'activations' && (
-        <ActivationsPage onPendingCountChange={setPendingRequestsCount} />
-      )}
+      {section === 'activations' && <ActivationsPage />}
       {section === 'accounts' && <AccountsPage />}
       {section === 'transactions' && <TransactionsPage />}
       {section === 'messages' && <MessagesPage />}

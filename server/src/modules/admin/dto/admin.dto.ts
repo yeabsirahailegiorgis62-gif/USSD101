@@ -15,6 +15,10 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
+import {
+  ETHIOPIAN_MOBILE_REGEX,
+  transformEthiopianPhone,
+} from '../../../common/utils/phone';
 
 const trimEmptyToUndefined = ({ value }: { value: unknown }) =>
   typeof value === 'string' && value.trim() === '' ? undefined : value;
@@ -66,6 +70,21 @@ export class UpdateCustomerStatusDto {
 }
 
 export class AdminGenerateActivationDto {
+  @Transform(transformEthiopianPhone)
+  @IsOptional()
+  @IsString()
+  @Matches(ETHIOPIAN_MOBILE_REGEX, {
+    message:
+      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
+  })
+  phoneNumber?: string;
+
+  @Transform(trimEmptyToUndefined)
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  fullName?: string;
+
   @IsOptional()
   @IsUUID('4')
   userId?: string;
@@ -76,6 +95,14 @@ export class AdminGenerateActivationDto {
   @Min(1)
   @Max(720)
   ttlHours?: number;
+}
+
+export class DeactivateCustomerDto {
+  @Transform(trimEmptyToUndefined)
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  reason?: string;
 }
 
 export class AdminActivationListQueryDto extends PaginationQueryDto {
@@ -167,36 +194,5 @@ export class AdminAuditLogQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsIn(['SUCCESS', 'FAILURE'])
   outcome?: 'SUCCESS' | 'FAILURE';
-}
-
-export class AdminAccessRequestListQueryDto extends PaginationQueryDto {
-  @IsOptional()
-  @IsIn(['PENDING', 'APPROVED', 'REJECTED'])
-  status?: string;
-}
-
-export class ApproveAccessRequestDto {
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(720)
-  ttlHours?: number;
-
-  @Transform(trimEmptyToUndefined)
-  @IsOptional()
-  @IsString()
-  @Matches(/^\d+(\.\d{1,2})?$/, {
-    message: 'Initial balance must be a valid non-negative amount with up to 2 decimals',
-  })
-  initialBalance?: string;
-}
-
-export class RejectAccessRequestDto {
-  @Transform(trimEmptyToUndefined)
-  @IsOptional()
-  @IsString()
-  @MaxLength(200)
-  reason?: string;
 }
 

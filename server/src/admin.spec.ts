@@ -23,9 +23,22 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
   const adminPassword = 'TestAdminPassword2026!';
   const custPhone = '0966000002';
   const custPin = '4321';
-  const reqCustomerEmail = 'req-new-user@simulator.local';
-  const rejectRequestEmail = 'req-reject@simulator.local';
-  const raceRequestEmail = 'race-user@simulator.local';
+  const unactivatedPhone = '0966000088';
+  const expiredTestPhone = '0966000099';
+  const flowPhone = '0966000010';
+  const racePhone = '0966000011';
+  const flowExpiredPhone = '0966000012';
+  const flowRevokePhone = '0966000013';
+  const allTestPhones = [
+    adminPhone,
+    custPhone,
+    unactivatedPhone,
+    expiredTestPhone,
+    flowPhone,
+    racePhone,
+    flowExpiredPhone,
+    flowRevokePhone,
+  ];
 
   let adminId: string;
   let custId: string;
@@ -34,9 +47,7 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
   let adminToken: string;
   let custToken: string;
   let generatedActivationId: string;
-  let createdReqCustomerId: string | undefined;
-  let createdReqId: string | undefined;
-  let rejectedReqId: string | undefined;
+  const createdCustomerIds: string[] = [];
   const extraActivationIds: string[] = [];
 
   beforeAll(async () => {
@@ -59,14 +70,14 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
     prisma = app.get(PrismaService);
 
     // Clean up any leftover test data
-    await prisma.accessRequest.deleteMany({
-      where: { email: { in: [reqCustomerEmail, rejectRequestEmail, raceRequestEmail] } },
+    await prisma.activation.deleteMany({
+      where: { phoneNumber: { in: allTestPhones } },
     });
     const leftovers = await prisma.user.findMany({
       where: {
         OR: [
-          { email: { in: [adminEmail, reqCustomerEmail, rejectRequestEmail, raceRequestEmail] } },
-          { phoneNumber: { in: [adminPhone, custPhone] } },
+          { email: adminEmail },
+          { phoneNumber: { in: allTestPhones } },
         ],
       },
       select: { id: true },
@@ -223,19 +234,17 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
   });
 
   afterAll(async () => {
-    const ids = [adminId, custId, createdReqCustomerId].filter(Boolean) as string[];
+    const ids = [adminId, custId, ...createdCustomerIds].filter(Boolean) as string[];
     const targetIds = [
       adminId,
       custId,
       custAccountId,
       generatedActivationId,
-      createdReqCustomerId,
-      createdReqId,
-      rejectedReqId,
+      ...createdCustomerIds,
       ...extraActivationIds,
     ].filter(Boolean) as string[];
-    await prisma.accessRequest.deleteMany({
-      where: { email: { in: [reqCustomerEmail, rejectRequestEmail, raceRequestEmail] } },
+    await prisma.activation.deleteMany({
+      where: { phoneNumber: { in: allTestPhones } },
     });
     if (ids.length > 0 || targetIds.length > 0) {
       await prisma.adminAuditLog.deleteMany({
@@ -305,7 +314,7 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       await request(app.getHttpServer())
         .post('/api/admin/activations/generate')
         .set('Authorization', `Bearer ${custToken}`)
-        .send({ ttlHours: 24 })
+        .send({ phoneNumber: '0966000077', ttlHours: 24 })
         .expect(403);
 
       await request(app.getHttpServer())
@@ -381,20 +390,36 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
     });
 
     it('generates and revokes activation codes via admin routes without exposing hashes', async () => {
+      // Generating for an already-activated customer phone is rejected (409)
+      await request(app.getHttpServer())
+        .post('/api/admin/activations/generate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ phoneNumber: custPhone, ttlHours: 12 })
+        .expect(409);
+
       const gen = await request(app.getHttpServer())
         .post('/api/admin/activations/generate')
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({ userId: custId, ttlHours: 12 })
+        .send({ phoneNumber: unactivatedPhone, fullName: 'Unactivated Phone User', ttlHours: 12 })
         .expect(201);
 
       generatedActivationId = gen.body.data.id;
+      expect(gen.body.data.phoneNumber).toBe(unactivatedPhone);
       expect(gen.body.data.activationCode).toMatch(/^CBE-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+
+      // Duplicate active code for same phone is rejected (409)
+      await request(app.getHttpServer())
+        .post('/api/admin/activations/generate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ phoneNumber: unactivatedPhone, ttlHours: 12 })
+        .expect(409);
 
       const list = await request(app.getHttpServer())
         .get('/api/admin/activations')
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(200);
       expect(JSON.stringify(list.body)).not.toContain('activationCodeHash');
+      expect(JSON.stringify(list.body)).not.toContain(gen.body.data.activationCode);
 
       await request(app.getHttpServer())
         .post(`/api/admin/activations/${generatedActivationId}/revoke`)
@@ -413,7 +438,7 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       const expGen = await request(app.getHttpServer())
         .post('/api/admin/activations/generate')
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({ ttlHours: 1 })
+        .send({ phoneNumber: expiredTestPhone, ttlHours: 1 })
         .expect(201);
       const expActId = expGen.body.data.id as string;
       extraActivationIds.push(expActId);
@@ -630,158 +655,107 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       expect(msgList.body.data.items[0].sender).toBe('CBE');
     });
 
-    it('processes customer email access requests -> admin approval & key generation -> activation by key -> PIN setup & email login', async () => {
-      // Customer cannot call admin access-request endpoints
+    it('completes full admin phone activation lifecycle, single-use concurrency, persistence, and deactivation', async () => {
+      // Old activation request routes are removed
+      await request(app.getHttpServer()).get('/api/admin/access-requests').expect(404);
       await request(app.getHttpServer())
-        .get('/api/admin/access-requests')
-        .set('Authorization', `Bearer ${custToken}`)
-        .expect(403);
-
-      // New user sends email request
-      const reqRes = await request(app.getHttpServer())
         .post('/api/activation/request')
+        .send({ phoneNumber: flowPhone })
+        .expect(404);
+
+      // 1. Admin generates code for new phone number (+251 normalizes to 09...)
+      const genRes = await request(app.getHttpServer())
+        .post('/api/admin/activations/generate')
+        .set('Authorization', `Bearer ${adminToken}`)
         .send({
-          email: reqCustomerEmail,
-          installationId: 'req-install-1',
+          phoneNumber: '+251966000010',
+          fullName: 'Abebe Phone User',
+          ttlHours: 24,
         })
         .expect(201);
-      expect(reqRes.body.data.status).toBe('PENDING');
-      expect(reqRes.body.data.alreadyRequested).toBe(false);
-      createdReqId = reqRes.body.data.id;
-
-      // Duplicate pending request updates idempotently without creating second row
-      const dupReqRes = await request(app.getHttpServer())
-        .post('/api/activation/request')
-        .send({ email: reqCustomerEmail, fullName: 'Requested User' })
-        .expect(201);
-      expect(dupReqRes.body.data.alreadyRequested).toBe(true);
-      expect(dupReqRes.body.data.id).toBe(createdReqId);
-
-      // Admin dashboard exposes live pending access requests count
-      const dashPendingRes = await request(app.getHttpServer())
-        .get('/api/admin/dashboard')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      expect(dashPendingRes.body.data.metrics.pendingAccessRequests).toBeGreaterThanOrEqual(1);
-      expect(
-        dashPendingRes.body.data.recentAccessRequests.some(
-          (r: { id: string }) => r.id === createdReqId,
-        ),
-      ).toBe(true);
-
-      // Concurrent duplicate requests with whitespace/mixed-case create exactly one PENDING row
-      const [r1, r2] = await Promise.all([
-        request(app.getHttpServer())
-          .post('/api/activation/request')
-          .send({ email: `  ${raceRequestEmail.toUpperCase()}  `, installationId: 'race-inst' })
-          .expect(201),
-        request(app.getHttpServer())
-          .post('/api/activation/request')
-          .send({ email: raceRequestEmail, fullName: 'Race Tester', installationId: 'race-inst' })
-          .expect(201),
-      ]);
-      expect(r1.body.data.id).toBe(r2.body.data.id);
-      const raceRows = await prisma.accessRequest.findMany({
-        where: { email: raceRequestEmail, status: 'PENDING' },
-      });
-      expect(raceRows).toHaveLength(1);
-
-      // Admin sees pending request
-      const listRes = await request(app.getHttpServer())
-        .get('/api/admin/access-requests?status=PENDING')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      expect(
-        listRes.body.data.items.some(
-          (item: { id: string; email: string }) =>
-            item.id === createdReqId && item.email === reqCustomerEmail,
-        ),
-      ).toBe(true);
-
-      // Admin approves request & gets single-use key + provisioned user & Saving Account
-      const approveRes = await request(app.getHttpServer())
-        .post(`/api/admin/access-requests/${createdReqId}/approve`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ ttlHours: 24 })
-        .expect(200);
-      const issuedKey = approveRes.body.data.activation.activationCode as string;
-      const assignedPhone = approveRes.body.data.phoneNumber as string;
-      createdReqCustomerId = approveRes.body.data.activation.userId;
-      extraActivationIds.push(approveRes.body.data.activation.id);
+      const activationId = genRes.body.data.id as string;
+      const issuedKey = genRes.body.data.activationCode as string;
+      extraActivationIds.push(activationId);
+      expect(genRes.body.data.phoneNumber).toBe(flowPhone);
       expect(issuedKey).toMatch(/^CBE-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
-      expect(assignedPhone).toMatch(/^09\d{8}$/);
-      expect(approveRes.body.data.accountNumber).toMatch(/^1000\d{9}$/);
 
-      // Admin can search access requests by assigned customer phone number too
-      const searchApprovedByPhone = await request(app.getHttpServer())
-        .get(`/api/admin/access-requests?status=APPROVED&search=${assignedPhone}`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      expect(
-        searchApprovedByPhone.body.data.items.some(
-          (item: { id: string }) => item.id === createdReqId,
-        ),
-      ).toBe(true);
-
-      // Re-approving same request returns 409 Conflict
+      // 2. Unknown phone/code -> 404; valid code with wrong phone -> 400; valid phone with wrong code -> 400
       await request(app.getHttpServer())
-        .post(`/api/admin/access-requests/${createdReqId}/approve`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ ttlHours: 24 })
-        .expect(409);
+        .post('/api/activation/activate')
+        .send({
+          phoneNumber: '0966000097',
+          activationCode: 'CBE-9999-9999',
+          installationId: 'phone-inst-wrong',
+        })
+        .expect(404);
 
-      // Re-submitting access request while an approved AVAILABLE key is active returns APPROVED without creating a duplicate PENDING row
-      const repeatAfterApprove = await request(app.getHttpServer())
-        .post('/api/activation/request')
-        .send({ email: reqCustomerEmail, installationId: 'req-install-1' })
-        .expect(201);
-      expect(repeatAfterApprove.body.data.id).toBe(createdReqId);
-      expect(repeatAfterApprove.body.data.status).toBe('APPROVED');
-      expect(repeatAfterApprove.body.data.alreadyRequested).toBe(true);
-      const dupPendingCheck = await prisma.accessRequest.findMany({
-        where: { email: reqCustomerEmail, status: 'PENDING' },
-      });
-      expect(dupPendingCheck).toHaveLength(0);
+      await request(app.getHttpServer())
+        .post('/api/activation/activate')
+        .send({
+          phoneNumber: '0966000097',
+          activationCode: issuedKey,
+          installationId: 'phone-inst-wrong',
+        })
+        .expect(400);
 
-      // Public status check reports APPROVED safely WITHOUT exposing plaintext key
-      const statusRes = await request(app.getHttpServer())
-        .get(
-          `/api/activation/request-status?email=${encodeURIComponent(reqCustomerEmail)}`,
-        )
-        .expect(200);
-      expect(statusRes.body.data.found).toBe(true);
-      expect(statusRes.body.data.request.status).toBe('APPROVED');
-      expect(JSON.stringify(statusRes.body)).not.toContain(issuedKey);
+      await request(app.getHttpServer())
+        .post('/api/activation/activate')
+        .send({
+          phoneNumber: flowPhone,
+          activationCode: 'CBE-WRONG-CODE',
+          installationId: 'phone-inst-wrong',
+        })
+        .expect(400);
 
-      // Customer activates using ONLY the issued activation key + installationId
+      // 3. Correct phone number + code activates user & provisions saving account
       const actRes = await request(app.getHttpServer())
         .post('/api/activation/activate')
         .send({
+          phoneNumber: flowPhone,
           activationCode: issuedKey,
-          installationId: 'req-install-1',
+          installationId: 'phone-inst-1',
         })
         .expect(200);
       expect(actRes.body.data.status).toBe('ACTIVATED');
-      expect(actRes.body.data.phoneNumber).toBe(assignedPhone);
+      expect(actRes.body.data.phoneNumber).toBe(flowPhone);
+      const activatedUserId = actRes.body.data.userId as string;
+      createdCustomerIds.push(activatedUserId);
       const setupToken = actRes.body.data.pinSetupToken as string;
+      expect(setupToken).toBeDefined();
 
-      // Set 4-digit PIN and log in using email + PIN
+      // 4. Used code cannot activate again
+      await request(app.getHttpServer())
+        .post('/api/activation/activate')
+        .send({
+          phoneNumber: flowPhone,
+          activationCode: issuedKey,
+          installationId: 'phone-inst-2',
+        })
+        .expect(409);
+
+      // 5. Setup PIN, login, check balance & installation persistence across restarts
       await request(app.getHttpServer())
         .post('/api/auth/pin/setup')
         .send({
-          phoneNumber: assignedPhone,
+          phoneNumber: flowPhone,
           pin: '5678',
           pinSetupToken: setupToken,
         })
         .expect(200);
 
-      const loginByEmail = await request(app.getHttpServer())
-        .post('/api/auth/pin/verify')
-        .send({ email: reqCustomerEmail, pin: '5678' })
+      const statusRes = await request(app.getHttpServer())
+        .get('/api/activation/installation-status?installationId=phone-inst-1')
         .expect(200);
-      const newCustToken = loginByEmail.body.data.accessToken as string;
+      expect(statusRes.body.data.isActivated).toBe(true);
+      expect(statusRes.body.data.hasPin).toBe(true);
+      expect(statusRes.body.data.phoneNumber).toBe(flowPhone);
 
-      // Newly activated customer has an active Saving Account ready for transactions
+      const loginRes = await request(app.getHttpServer())
+        .post('/api/auth/pin/verify')
+        .send({ phoneNumber: flowPhone, pin: '5678' })
+        .expect(200);
+      const newCustToken = loginRes.body.data.accessToken as string;
+
       const accsRes = await request(app.getHttpServer())
         .get('/api/accounts')
         .set('Authorization', `Bearer ${newCustToken}`)
@@ -789,45 +763,102 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       expect(accsRes.body.data).toHaveLength(1);
       expect(Number(accsRes.body.data[0].balance)).toBe(25000);
 
-      // Also verify reject workflow & audit trail redaction
-      const rejReqRes = await request(app.getHttpServer())
-        .post('/api/activation/request')
-        .send({ email: rejectRequestEmail })
-        .expect(201);
-      rejectedReqId = rejReqRes.body.data.id;
-
-      const rejectRes = await request(app.getHttpServer())
-        .post(`/api/admin/access-requests/${rejectedReqId}/reject`)
+      // 6. Concurrent activation race: only one succeeds, other gets 409
+      const raceGen = await request(app.getHttpServer())
+        .post('/api/admin/activations/generate')
         .set('Authorization', `Bearer ${adminToken}`)
-        .send({ reason: 'Unrecognized email' })
-        .expect(200);
-      expect(rejectRes.body.data.status).toBe('REJECTED');
-      expect(rejectRes.body.data.rejectionReason).toBe('Unrecognized email');
-
-      // Public request-status reflects REJECTED + reason cleanly
-      const rejStatusRes = await request(app.getHttpServer())
-        .get(`/api/activation/request-status?email=${encodeURIComponent(rejectRequestEmail)}`)
-        .expect(200);
-      expect(rejStatusRes.body.data.found).toBe(true);
-      expect(rejStatusRes.body.data.request.status).toBe('REJECTED');
-      expect(rejStatusRes.body.data.request.rejectionReason).toBe('Unrecognized email');
-
-      // Re-requesting after rejection creates a fresh PENDING request cleanly
-      const reReqAfterReject = await request(app.getHttpServer())
-        .post('/api/activation/request')
-        .send({ email: rejectRequestEmail, fullName: 'Retry Applicant' })
+        .send({ phoneNumber: racePhone, ttlHours: 1 })
         .expect(201);
-      expect(reReqAfterReject.body.data.status).toBe('PENDING');
-      expect(reReqAfterReject.body.data.alreadyRequested).toBe(false);
-      expect(reReqAfterReject.body.data.id).not.toBe(rejectedReqId);
+      extraActivationIds.push(raceGen.body.data.id as string);
+      const raceCode = raceGen.body.data.activationCode as string;
 
-      // Audit logs captured approval/rejection without leaking activation key
-      const reqAuditLogs = await request(app.getHttpServer())
-        .get('/api/admin/audit-logs?actionType=ACCESS_REQUEST_APPROVED')
+      const [r1, r2] = await Promise.all([
+        request(app.getHttpServer()).post('/api/activation/activate').send({
+          phoneNumber: racePhone,
+          activationCode: raceCode,
+          installationId: 'race-inst-a',
+        }),
+        request(app.getHttpServer()).post('/api/activation/activate').send({
+          phoneNumber: racePhone,
+          activationCode: raceCode,
+          installationId: 'race-inst-b',
+        }),
+      ]);
+      expect([r1.status, r2.status].sort()).toEqual([200, 409]);
+      const winner = r1.status === 200 ? r1 : r2;
+      createdCustomerIds.push(winner.body.data.userId as string);
+
+      // 7. Expired code is rejected (410)
+      const expRes = await request(app.getHttpServer())
+        .post('/api/admin/activations/generate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ phoneNumber: flowExpiredPhone, ttlHours: 1 })
+        .expect(201);
+      extraActivationIds.push(expRes.body.data.id as string);
+      await prisma.activation.update({
+        where: { id: expRes.body.data.id },
+        data: { expiresAt: new Date(Date.now() - 60_000) },
+      });
+      await request(app.getHttpServer())
+        .post('/api/activation/activate')
+        .send({
+          phoneNumber: flowExpiredPhone,
+          activationCode: expRes.body.data.activationCode,
+          installationId: 'exp-inst-1',
+        })
+        .expect(410);
+
+      // 8. Revoked code is rejected (410)
+      const revRes = await request(app.getHttpServer())
+        .post('/api/admin/activations/generate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ phoneNumber: flowRevokePhone, ttlHours: 1 })
+        .expect(201);
+      extraActivationIds.push(revRes.body.data.id as string);
+      await request(app.getHttpServer())
+        .post(`/api/admin/activations/${revRes.body.data.id}/revoke`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ reason: 'Revoke before use', revokeUser: false })
+        .expect(200);
+      await request(app.getHttpServer())
+        .post('/api/activation/activate')
+        .send({
+          phoneNumber: flowRevokePhone,
+          activationCode: revRes.body.data.activationCode,
+          installationId: 'rev-inst-1',
+        })
+        .expect(410);
+
+      // 9. Admin deactivates active account -> protected endpoints & PIN login & installation-status immediately blocked
+      const deactRes = await request(app.getHttpServer())
+        .post(`/api/admin/customers/${activatedUserId}/deactivate`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ reason: 'User access deactivated by test' })
+        .expect(200);
+      expect(deactRes.body.data.activationStatus).toBe('REVOKED');
+
+      await request(app.getHttpServer())
+        .get('/api/users/me')
+        .set('Authorization', `Bearer ${newCustToken}`)
+        .expect(401);
+
+      await request(app.getHttpServer())
+        .post('/api/auth/pin/verify')
+        .send({ phoneNumber: flowPhone, pin: '5678' })
+        .expect(403);
+
+      const postDeactStatus = await request(app.getHttpServer())
+        .get('/api/activation/installation-status?installationId=phone-inst-1')
+        .expect(200);
+      expect(postDeactStatus.body.data.isActivated).toBe(false);
+
+      // Audit logs captured deactivation without exposing plaintext activation codes
+      const auditLogs = await request(app.getHttpServer())
+        .get('/api/admin/audit-logs?actionType=CUSTOMER_DEACTIVATED')
         .set('Authorization', `Bearer ${adminToken}`)
         .expect(200);
-      expect(reqAuditLogs.body.data.items.length).toBeGreaterThan(0);
-      expect(JSON.stringify(reqAuditLogs.body)).not.toContain(issuedKey);
+      expect(auditLogs.body.data.items.length).toBeGreaterThan(0);
+      expect(JSON.stringify(auditLogs.body)).not.toContain(issuedKey);
     });
 
     it('suspends customer (invalidating customer session) and records immutable audit logs', async () => {

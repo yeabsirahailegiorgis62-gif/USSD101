@@ -32,35 +32,9 @@ export interface InstallationStatusResult {
 export interface VerifyActivationResult {
   valid: boolean;
   activationId: string;
+  phoneNumber?: string | null;
   status: ActivationStatus;
   expiresAt: string;
-}
-
-export type AccessRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
-
-export interface AccessRequestResult {
-  id: string;
-  email: string;
-  fullName: string;
-  phoneNumber: string | null;
-  status: AccessRequestStatus;
-  alreadyRequested?: boolean;
-  createdAt: string;
-}
-
-export interface AccessRequestStatusResult {
-  found: boolean;
-  request: {
-    id: string;
-    email: string;
-    fullName: string;
-    phoneNumber: string | null;
-    userActivationStatus: ActivationStatus | null;
-    status: AccessRequestStatus;
-    rejectionReason: string | null;
-    reviewedAt: string | null;
-    createdAt: string;
-  } | null;
 }
 
 export interface ActivateResult {
@@ -71,9 +45,9 @@ export interface ActivateResult {
   expiresAt: string;
   installationId: string | null;
   userId: string;
-  pinSetupToken: string;
+  pinSetupToken?: string;
+  hasPin?: boolean;
   phoneNumber?: string;
-  email?: string | null;
   fullName?: string;
 }
 

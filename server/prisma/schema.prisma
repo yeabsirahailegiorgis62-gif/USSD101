@@ -24,12 +24,6 @@ enum ActivationStatus {
   SUSPENDED
 }
 
-enum AccessRequestStatus {
-  PENDING
-  APPROVED
-  REJECTED
-}
-
 enum AccountType {
   SAVING
   CURRENT
@@ -109,7 +103,6 @@ model User {
   updatedAt         DateTime         @updatedAt
 
   activations          Activation[]
-  accessRequests       AccessRequest[]
   accounts             Account[]
   beneficiaries        Beneficiary[]
   messages             Message[]
@@ -144,6 +137,8 @@ model Session {
 model Activation {
   id                 String           @id @default(uuid())
   activationCodeHash String           @unique
+  phoneNumber        String?
+  intendedFullName   String?
   status             ActivationStatus @default(GENERATED)
   expiresAt          DateTime
   usedAt             DateTime?
@@ -160,31 +155,9 @@ model Activation {
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([userId])
+  @@index([phoneNumber, status])
   @@index([status])
   @@map("activations")
-}
-
-model AccessRequest {
-  id                String              @id @default(uuid())
-  email             String
-  fullName          String
-  phoneNumber       String?
-  installationId    String?
-  status            AccessRequestStatus @default(PENDING)
-  userId            String?
-  activationId      String?             @unique
-  reviewedByAdminId String?
-  reviewedAt        DateTime?
-  rejectionReason   String?
-  createdAt         DateTime            @default(now())
-  updatedAt         DateTime            @updatedAt
-
-  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
-
-  @@index([email, status])
-  @@index([status, createdAt])
-  @@index([installationId])
-  @@map("access_requests")
 }
 
 model Account {

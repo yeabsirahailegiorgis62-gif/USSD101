@@ -24,7 +24,6 @@ import { AdminAuditService } from './admin-audit.service';
 import { AdminService } from './admin.service';
 import {
   AccountAdjustmentDto,
-  AdminAccessRequestListQueryDto,
   AdminAccountListQueryDto,
   AdminActivationListQueryDto,
   AdminAuditLogQueryDto,
@@ -32,9 +31,8 @@ import {
   AdminMessageListQueryDto,
   AdminRevokeActivationDto,
   AdminTransactionListQueryDto,
-  ApproveAccessRequestDto,
   CustomerListQueryDto,
-  RejectAccessRequestDto,
+  DeactivateCustomerDto,
   UpdateCustomerStatusDto,
 } from './dto/admin.dto';
 
@@ -79,6 +77,21 @@ export class AdminController {
     return okResponse('Customer status updated', result);
   }
 
+  @Post('customers/:id/deactivate')
+  @HttpCode(HttpStatus.OK)
+  async deactivateCustomer(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: DeactivateCustomerDto,
+    @CurrentUser() admin: AuthenticatedUser,
+  ) {
+    const result = await this.adminService.deactivateCustomer(
+      id,
+      dto,
+      admin.userId,
+    );
+    return okResponse('Customer account deactivated', result);
+  }
+
   @Get('activations')
   async listActivations(@Query() query: AdminActivationListQueryDto) {
     const result = await this.adminService.listActivations(query);
@@ -110,42 +123,6 @@ export class AdminController {
       admin.userId,
     );
     return okResponse('Activation revoked', result);
-  }
-
-  @Get('access-requests')
-  async listAccessRequests(@Query() query: AdminAccessRequestListQueryDto) {
-    const result = await this.adminService.listAccessRequests(query);
-    return okResponse('Access requests retrieved', result);
-  }
-
-  @Post('access-requests/:id/approve')
-  @HttpCode(HttpStatus.OK)
-  async approveAccessRequest(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() dto: ApproveAccessRequestDto,
-    @CurrentUser() admin: AuthenticatedUser,
-  ) {
-    const result = await this.adminService.approveAccessRequest(
-      id,
-      dto,
-      admin.userId,
-    );
-    return okResponse('Access request approved and activation key issued', result);
-  }
-
-  @Post('access-requests/:id/reject')
-  @HttpCode(HttpStatus.OK)
-  async rejectAccessRequest(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() dto: RejectAccessRequestDto,
-    @CurrentUser() admin: AuthenticatedUser,
-  ) {
-    const result = await this.adminService.rejectAccessRequest(
-      id,
-      dto,
-      admin.userId,
-    );
-    return okResponse('Access request rejected', result);
   }
 
   @Get('accounts')

@@ -5,7 +5,6 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
-  AccessRequestStatus,
   AccountType,
   ActivationStatus,
   Prisma,
@@ -13,7 +12,6 @@ import {
   TransactionType,
   UserRole,
 } from '@prisma/client';
-import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import {
   normalizeReceiptHistoricalSender,
@@ -29,16 +27,14 @@ import { ActivationService } from '../activation/activation.service';
 import { AdminAuditService } from './admin-audit.service';
 import {
   AccountAdjustmentDto,
-  AdminAccessRequestListQueryDto,
   AdminAccountListQueryDto,
   AdminActivationListQueryDto,
   AdminGenerateActivationDto,
   AdminMessageListQueryDto,
   AdminRevokeActivationDto,
   AdminTransactionListQueryDto,
-  ApproveAccessRequestDto,
   CustomerListQueryDto,
-  RejectAccessRequestDto,
+  DeactivateCustomerDto,
   UpdateCustomerStatusDto,
 } from './dto/admin.dto';
 
@@ -68,39 +64,6 @@ export class AdminService {
     };
   }
 
-  private async allocateUniquePhoneNumber(
-    tx: Prisma.TransactionClient,
-  ): Promise<string> {
-    for (let attempt = 0; attempt < 25; attempt += 1) {
-      const candidate = `09${String(randomInt(10_000_000, 100_000_000))}`;
-      const exists = await tx.user.findUnique({
-        where: { phoneNumber: candidate },
-        select: { id: true },
-      });
-      if (!exists) {
-        return candidate;
-      }
-    }
-    throw new ConflictException('Unable to allocate unique customer mobile number');
-  }
-
-  private async allocateUniqueAccountNumber(
-    tx: Prisma.TransactionClient,
-  ): Promise<string> {
-    for (let attempt = 0; attempt < 25; attempt += 1) {
-      const suffix = String(randomInt(0, 1_000_000_000)).padStart(9, '0');
-      const candidate = `1000${suffix}`;
-      const exists = await tx.account.findUnique({
-        where: { accountNumber: candidate },
-        select: { id: true },
-      });
-      if (!exists) {
-        return candidate;
-      }
-    }
-    throw new ConflictException('Unable to allocate unique customer account number');
-  }
-
   async getDashboardStats() {
     const [
       totalCustomers,
@@ -111,8 +74,6 @@ export class AdminService {
       recentTransactions,
       recentActivations,
       recentMessages,
-      pendingAccessRequests,
-      recentAccessRequests,
     ] = await Promise.all([
       this.prisma.user.count({ where: { role: UserRole.DEMO_USER } }),
       this.prisma.user.count({
@@ -163,6 +124,8 @@ export class AdminService {
         take: 5,
         select: {
           id: true,
+          phoneNumber: true,
+          intendedFullName: true,
           status: true,
           expiresAt: true,
           activatedAt: true,
@@ -185,23 +148,6 @@ export class AdminService {
           transaction: { select: { referenceNumber: true } },
         },
       }),
-      this.prisma.accessRequest.count({
-        where: { status: AccessRequestStatus.PENDING },
-      }),
-      this.prisma.accessRequest.findMany({
-        where: { status: AccessRequestStatus.PENDING },
-        orderBy: { createdAt: 'desc' },
-        take: 5,
-        select: {
-          id: true,
-          email: true,
-          fullName: true,
-          phoneNumber: true,
-          installationId: true,
-          status: true,
-          createdAt: true,
-        },
-      }),
     ]);
 
     const totalTransferValue = (
@@ -217,7 +163,6 @@ export class AdminService {
         totalAccounts,
         totalSuccessfulTransfers: transferAgg._count.id,
         totalTransferValue,
-        pendingAccessRequests,
         currency: 'ETB',
       },
       recentTransactions: recentTransactions.map((tx) => ({
@@ -235,7 +180,6 @@ export class AdminService {
         messageBody: normalizeNotificationBody(msg.messageBody),
         referenceNumber: msg.transaction?.referenceNumber ?? null,
       })),
-      recentAccessRequests,
     };
   }
 
@@ -515,6 +459,96 @@ export class AdminService {
     return updated;
   }
 
+  async deactivateCustomer(
+    customerId: string,
+    dto: DeactivateCustomerDto,
+    adminUserId: string,
+  ) {
+    const customer = await this.prisma.user.findUnique({
+      where: { id: customerId },
+      select: {
+        id: true,
+        fullName: true,
+        phoneNumber: true,
+        role: true,
+        activationStatus: true,
+      },
+    });
+
+    if (!customer || customer.role !== UserRole.DEMO_USER) {
+      throw new NotFoundException('Customer not found');
+    }
+
+    if (customer.activationStatus === ActivationStatus.REVOKED) {
+      throw new BadRequestException('Customer account is already deactivated');
+    }
+
+    const reason = dto.reason?.trim() || 'Deactivated by administrator';
+    const adminIdentifier = await this.getAdminIdentifier(adminUserId);
+    const now = new Date();
+
+    return this.prisma.$transaction(async (tx) => {
+      const updatedUser = await tx.user.update({
+        where: { id: customerId },
+        data: { activationStatus: ActivationStatus.REVOKED },
+        select: {
+          id: true,
+          fullName: true,
+          phoneNumber: true,
+          activationStatus: true,
+          updatedAt: true,
+        },
+      });
+
+      const revokedActivations = await tx.activation.updateMany({
+        where: {
+          OR: [{ userId: customerId }, { phoneNumber: customer.phoneNumber }],
+          status: { not: ActivationStatus.REVOKED },
+        },
+        data: {
+          status: ActivationStatus.REVOKED,
+          revokedAt: now,
+          revokedReason: reason,
+        },
+      });
+
+      await tx.session.updateMany({
+        where: { userId: customerId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+
+      await tx.ussdSession.updateMany({
+        where: { userId: customerId, status: 'ACTIVE' },
+        data: { status: 'CANCELLED', lastActivityAt: now },
+      });
+
+      await this.auditService.record(
+        {
+          adminUserId,
+          adminIdentifier,
+          actionType: 'CUSTOMER_DEACTIVATED',
+          targetType: 'USER',
+          targetId: customerId,
+          outcome: 'SUCCESS',
+          metadata: {
+            phoneNumber: customer.phoneNumber,
+            previousStatus: customer.activationStatus,
+            newStatus: ActivationStatus.REVOKED,
+            revokedActivationsCount: revokedActivations.count,
+            reason,
+          },
+        },
+        tx,
+      );
+
+      return {
+        ...updatedUser,
+        revokedActivationsCount: revokedActivations.count,
+        deactivatedAt: now,
+      };
+    });
+  }
+
   async listActivations(query: AdminActivationListQueryDto) {
     await this.activationService.expireStaleAvailableCodes();
 
@@ -530,6 +564,8 @@ export class AdminService {
       ...(search
         ? {
             OR: [
+              { phoneNumber: { contains: search, mode: 'insensitive' } },
+              { intendedFullName: { contains: search, mode: 'insensitive' } },
               { installationId: { contains: search, mode: 'insensitive' } },
               {
                 user: {
@@ -537,7 +573,6 @@ export class AdminService {
                     OR: [
                       { fullName: { contains: search, mode: 'insensitive' } },
                       { phoneNumber: { contains: search, mode: 'insensitive' } },
-                      { email: { contains: search, mode: 'insensitive' } },
                     ],
                   },
                 },
@@ -556,6 +591,8 @@ export class AdminService {
           take: limit,
           select: {
             id: true,
+            phoneNumber: true,
+            intendedFullName: true,
             status: true,
             expiresAt: true,
             usedAt: true,
@@ -571,7 +608,6 @@ export class AdminService {
                 id: true,
                 fullName: true,
                 phoneNumber: true,
-                email: true,
                 activationStatus: true,
               },
             },
@@ -619,6 +655,7 @@ export class AdminService {
       targetId: result.id,
       outcome: 'SUCCESS',
       metadata: {
+        phoneNumber: result.phoneNumber,
         boundUserId: result.userId,
         expiresAt: result.expiresAt,
       },
@@ -654,327 +691,6 @@ export class AdminService {
     });
 
     return result;
-  }
-
-  async listAccessRequests(query: AdminAccessRequestListQueryDto) {
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
-    const skip = (page - 1) * limit;
-    const search = query.search?.trim();
-
-    const where: Prisma.AccessRequestWhereInput = {
-      ...(query.status ? { status: query.status as AccessRequestStatus } : {}),
-      ...(search
-        ? {
-            OR: [
-              { email: { contains: search, mode: 'insensitive' } },
-              { fullName: { contains: search, mode: 'insensitive' } },
-              { phoneNumber: { contains: search, mode: 'insensitive' } },
-              { installationId: { contains: search, mode: 'insensitive' } },
-              {
-                user: {
-                  is: {
-                    OR: [
-                      { email: { contains: search, mode: 'insensitive' } },
-                      { phoneNumber: { contains: search, mode: 'insensitive' } },
-                      { fullName: { contains: search, mode: 'insensitive' } },
-                    ],
-                  },
-                },
-              },
-            ],
-          }
-        : {}),
-    };
-
-    const [items, total, pendingCount, approvedCount, rejectedCount] =
-      await Promise.all([
-        this.prisma.accessRequest.findMany({
-          where,
-          orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
-          skip,
-          take: limit,
-          select: {
-            id: true,
-            email: true,
-            fullName: true,
-            phoneNumber: true,
-            installationId: true,
-            status: true,
-            userId: true,
-            activationId: true,
-            reviewedByAdminId: true,
-            reviewedAt: true,
-            rejectionReason: true,
-            createdAt: true,
-            user: {
-              select: {
-                id: true,
-                fullName: true,
-                phoneNumber: true,
-                email: true,
-                activationStatus: true,
-              },
-            },
-          },
-        }),
-        this.prisma.accessRequest.count({ where }),
-        this.prisma.accessRequest.count({
-          where: { status: AccessRequestStatus.PENDING },
-        }),
-        this.prisma.accessRequest.count({
-          where: { status: AccessRequestStatus.APPROVED },
-        }),
-        this.prisma.accessRequest.count({
-          where: { status: AccessRequestStatus.REJECTED },
-        }),
-      ]);
-
-    return {
-      items,
-      pagination: this.buildPagination(page, limit, total),
-      summary: {
-        pending: pendingCount,
-        approved: approvedCount,
-        rejected: rejectedCount,
-      },
-    };
-  }
-
-  async approveAccessRequest(
-    requestId: string,
-    dto: ApproveAccessRequestDto,
-    adminUserId: string,
-  ) {
-    const adminIdentifier = await this.getAdminIdentifier(adminUserId);
-    const now = new Date();
-    const initialBalanceDecimal = new Prisma.Decimal(
-      dto.initialBalance ?? '25000.00',
-    );
-
-    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      const req = await tx.accessRequest.findUnique({
-        where: { id: requestId },
-      });
-      if (!req) {
-        throw new NotFoundException('Access request not found');
-      }
-      if (req.status !== AccessRequestStatus.PENDING) {
-        throw new ConflictException('Access request has already been processed');
-      }
-
-      const claimed = await tx.accessRequest.updateMany({
-        where: { id: requestId, status: AccessRequestStatus.PENDING },
-        data: {
-          status: AccessRequestStatus.APPROVED,
-          reviewedByAdminId: adminUserId,
-          reviewedAt: now,
-        },
-      });
-      if (claimed.count !== 1) {
-        throw new ConflictException('Access request has already been processed');
-      }
-
-      const email = req.email.trim().toLowerCase();
-      let user = await tx.user.findUnique({
-        where: { email },
-        include: { accounts: { orderBy: { createdAt: 'asc' }, take: 1 } },
-      });
-
-      if (user) {
-        if (user.role !== UserRole.DEMO_USER) {
-          throw new ConflictException(
-            'Email belongs to an administrative or system account',
-          );
-        }
-        if (user.activationStatus === ActivationStatus.SUSPENDED) {
-          throw new ConflictException('Customer account is suspended');
-        }
-        if (user.activationStatus === ActivationStatus.ACTIVATED) {
-          throw new ConflictException('User account is already activated');
-        }
-        if (
-          user.activationStatus === ActivationStatus.REVOKED ||
-          user.activationStatus === ActivationStatus.EXPIRED
-        ) {
-          user = await tx.user.update({
-            where: { id: user.id },
-            data: {
-              activationStatus: ActivationStatus.PENDING,
-              fullName: req.fullName,
-              pinHash: null,
-              failedPinAttempts: 0,
-              lockedUntil: null,
-            },
-            include: { accounts: { orderBy: { createdAt: 'asc' }, take: 1 } },
-          });
-        }
-        // Supersede any older unredeemed activation codes bound to this customer
-        await tx.activation.updateMany({
-          where: {
-            userId: user.id,
-            status: { in: [ActivationStatus.GENERATED, ActivationStatus.AVAILABLE] },
-          },
-          data: {
-            status: ActivationStatus.REVOKED,
-            revokedAt: now,
-            revokedReason: 'Superseded by new approved access request',
-          },
-        });
-      } else {
-        let assignedPhone = req.phoneNumber?.trim() || null;
-        if (assignedPhone) {
-          const phoneConflict = await tx.user.findUnique({
-            where: { phoneNumber: assignedPhone },
-            select: { id: true, email: true },
-          });
-          if (phoneConflict) {
-            throw new ConflictException(
-              'Requested mobile number is already assigned to another customer',
-            );
-          }
-        } else {
-          assignedPhone = await this.allocateUniquePhoneNumber(tx);
-        }
-
-        user = await tx.user.create({
-          data: {
-            fullName: req.fullName,
-            email,
-            phoneNumber: assignedPhone,
-            role: UserRole.DEMO_USER,
-            activationStatus: ActivationStatus.PENDING,
-          },
-          include: { accounts: { orderBy: { createdAt: 'asc' }, take: 1 } },
-        });
-      }
-
-      let primaryAccountNumber = user.accounts[0]?.accountNumber ?? null;
-      if (!primaryAccountNumber) {
-        primaryAccountNumber = await this.allocateUniqueAccountNumber(tx);
-        await tx.account.create({
-          data: {
-            userId: user.id,
-            accountNumber: primaryAccountNumber,
-            accountType: AccountType.SAVING,
-            balance: initialBalanceDecimal,
-            currency: 'ETB',
-            isActive: true,
-          },
-        });
-      }
-
-      const activation = await this.activationService.createActivationCodeInTx(
-        tx,
-        {
-          userId: user.id,
-          adminId: adminUserId,
-          ttlHours: dto.ttlHours,
-        },
-      );
-
-      await tx.accessRequest.update({
-        where: { id: requestId },
-        data: {
-          userId: user.id,
-          phoneNumber: user.phoneNumber,
-          activationId: activation.id,
-        },
-      });
-
-      await this.auditService.record(
-        {
-          adminUserId,
-          adminIdentifier,
-          actionType: 'ACCESS_REQUEST_APPROVED',
-          targetType: 'ACCESS_REQUEST',
-          targetId: requestId,
-          outcome: 'SUCCESS',
-          metadata: {
-            email,
-            boundUserId: user.id,
-            activationId: activation.id,
-            accountNumber: primaryAccountNumber,
-            expiresAt: activation.expiresAt,
-          },
-        },
-        tx,
-      );
-
-      return {
-        requestId,
-        email,
-        fullName: user.fullName,
-        phoneNumber: user.phoneNumber,
-        accountNumber: primaryAccountNumber,
-        activation,
-      };
-    });
-  }
-
-  async rejectAccessRequest(
-    requestId: string,
-    dto: RejectAccessRequestDto,
-    adminUserId: string,
-  ) {
-    const adminIdentifier = await this.getAdminIdentifier(adminUserId);
-    const reason = dto.reason?.trim() || 'Declined by administrator';
-    const now = new Date();
-
-    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      const req = await tx.accessRequest.findUnique({
-        where: { id: requestId },
-      });
-      if (!req) {
-        throw new NotFoundException('Access request not found');
-      }
-      if (req.status !== AccessRequestStatus.PENDING) {
-        throw new ConflictException('Access request has already been processed');
-      }
-
-      const claimed = await tx.accessRequest.updateMany({
-        where: { id: requestId, status: AccessRequestStatus.PENDING },
-        data: {
-          status: AccessRequestStatus.REJECTED,
-          rejectionReason: reason,
-          reviewedByAdminId: adminUserId,
-          reviewedAt: now,
-        },
-      });
-      if (claimed.count !== 1) {
-        throw new ConflictException('Access request has already been processed');
-      }
-
-      const updated = await tx.accessRequest.findUniqueOrThrow({
-        where: { id: requestId },
-        select: {
-          id: true,
-          email: true,
-          fullName: true,
-          status: true,
-          rejectionReason: true,
-          reviewedAt: true,
-        },
-      });
-
-      await this.auditService.record(
-        {
-          adminUserId,
-          adminIdentifier,
-          actionType: 'ACCESS_REQUEST_REJECTED',
-          targetType: 'ACCESS_REQUEST',
-          targetId: requestId,
-          outcome: 'SUCCESS',
-          metadata: {
-            email: req.email,
-            reason,
-          },
-        },
-        tx,
-      );
-
-      return updated;
-    });
   }
 
   async listAccounts(query: AdminAccountListQueryDto) {

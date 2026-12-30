@@ -39,18 +39,8 @@ export interface AdminDashboardData {
     totalAccounts: number;
     totalSuccessfulTransfers: number;
     totalTransferValue: string;
-    pendingAccessRequests?: number;
     currency: string;
   };
-  recentAccessRequests?: Array<{
-    id: string;
-    email: string;
-    fullName: string;
-    phoneNumber: string | null;
-    installationId: string | null;
-    status: 'PENDING' | 'APPROVED' | 'REJECTED';
-    createdAt: string;
-  }>;
   recentTransactions: Array<{
     id: string;
     referenceNumber: string;
@@ -70,6 +60,8 @@ export interface AdminDashboardData {
   }>;
   recentActivations: Array<{
     id: string;
+    phoneNumber?: string | null;
+    intendedFullName?: string | null;
     status: string;
     expiresAt: string;
     activatedAt: string | null;
@@ -160,6 +152,8 @@ export interface AdminCustomerDetail {
 
 export interface AdminActivationItem {
   id: string;
+  phoneNumber: string | null;
+  intendedFullName?: string | null;
   status: string;
   expiresAt: string;
   usedAt: string | null;
@@ -174,54 +168,14 @@ export interface AdminActivationItem {
     id: string;
     fullName: string;
     phoneNumber: string;
-    email?: string | null;
     activationStatus: string;
   } | null;
-}
-
-export interface AdminAccessRequestItem {
-  id: string;
-  email: string;
-  fullName: string;
-  phoneNumber: string | null;
-  installationId: string | null;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
-  userId: string | null;
-  activationId: string | null;
-  reviewedByAdminId: string | null;
-  reviewedAt: string | null;
-  rejectionReason: string | null;
-  createdAt: string;
-  user: {
-    id: string;
-    fullName: string;
-    phoneNumber: string;
-    email?: string | null;
-    activationStatus: string;
-  } | null;
-}
-
-export interface AdminAccessRequestsResult {
-  items: AdminAccessRequestItem[];
-  pagination: PaginationMeta;
-  summary: {
-    pending: number;
-    approved: number;
-    rejected: number;
-  };
-}
-
-export interface AdminApprovedAccessRequest {
-  requestId: string;
-  email: string;
-  fullName: string;
-  phoneNumber: string;
-  accountNumber: string;
-  activation: AdminGeneratedActivation;
 }
 
 export interface AdminGeneratedActivation {
   id: string;
+  phoneNumber: string | null;
+  intendedFullName?: string | null;
   status: string;
   expiresAt: string;
   userId: string | null;

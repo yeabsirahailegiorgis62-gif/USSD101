@@ -13,7 +13,7 @@ export type AdminSection =
 const NAV_ITEMS: Array<{ id: AdminSection; label: string; path: string }> = [
   { id: 'overview', label: 'Dashboard', path: '/admin' },
   { id: 'customers', label: 'Customers', path: '/admin/customers' },
-  { id: 'activations', label: 'Activation Codes', path: '/admin/activations' },
+  { id: 'activations', label: 'Activation Management', path: '/admin/activations' },
   { id: 'accounts', label: 'Accounts & Ledger', path: '/admin/accounts' },
   { id: 'transactions', label: 'Transactions', path: '/admin/transactions' },
   { id: 'messages', label: 'Messages (SMS)', path: '/admin/messages' },
@@ -22,14 +22,12 @@ const NAV_ITEMS: Array<{ id: AdminSection; label: string; path: string }> = [
 
 interface AdminLayoutProps {
   activeSection: AdminSection;
-  pendingRequestsCount?: number;
   onNavigate: (section: AdminSection, path: string) => void;
   children: ReactNode;
 }
 
 export function AdminLayout({
   activeSection,
-  pendingRequestsCount = 0,
   onNavigate,
   children,
 }: AdminLayoutProps) {
@@ -91,18 +89,6 @@ export function AdminLayout({
                 }`}
               >
                 <span>{item.label}</span>
-                {item.id === 'activations' && pendingRequestsCount > 0 && (
-                  <span
-                    aria-label={`${pendingRequestsCount} pending activation requests`}
-                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                      isActive
-                        ? 'bg-white text-blue-700'
-                        : 'bg-amber-400 text-slate-950'
-                    }`}
-                  >
-                    {pendingRequestsCount}
-                  </span>
-                )}
               </button>
             );
           })}

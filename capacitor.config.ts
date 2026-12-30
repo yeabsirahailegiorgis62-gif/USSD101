@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.demo.cbe.ussd.simulator',
-  appName: 'CBE USSD Demo',
+  appName: 'Phone',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

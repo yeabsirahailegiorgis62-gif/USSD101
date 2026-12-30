@@ -6,15 +6,21 @@ import {
   Matches,
   ValidateIf,
 } from 'class-validator';
+import {
+  ETHIOPIAN_MOBILE_REGEX,
+  transformEthiopianPhone,
+} from '../../../common/utils/phone';
 
 const emptyToUndefined = ({ value }: { value: unknown }) =>
   typeof value === 'string' && value.trim() === '' ? undefined : value;
 
 export class SetupPinDto {
+  @Transform(transformEthiopianPhone)
   @IsString()
   @IsNotEmpty()
-  @Matches(/^09\d{8}$/, {
-    message: 'Phone number must be a valid 10-digit number starting with 09',
+  @Matches(ETHIOPIAN_MOBILE_REGEX, {
+    message:
+      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
   })
   phoneNumber!: string;
 
@@ -28,12 +34,13 @@ export class SetupPinDto {
 }
 
 export class VerifyPinDto {
-  @Transform(emptyToUndefined)
+  @Transform(transformEthiopianPhone)
   @ValidateIf((o: VerifyPinDto) => !o.email || o.phoneNumber !== undefined)
   @IsString()
   @IsNotEmpty()
-  @Matches(/^09\d{8}$/, {
-    message: 'Phone number must be a valid 10-digit number starting with 09',
+  @Matches(ETHIOPIAN_MOBILE_REGEX, {
+    message:
+      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
   })
   phoneNumber?: string;
 
@@ -56,4 +63,3 @@ export class ChangePinDto {
   @Matches(/^\d{4}$/, { message: 'New PIN must be exactly 4 digits' })
   newPin!: string;
 }
-

@@ -31,6 +31,16 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
   const createdActivationIds: string[] = [];
   const testPhoneA = '0999000001';
   const testPhoneB = '0999000002';
+  const testExpiredPhone = '0999000003';
+  const testRevokedPhone = '0999000004';
+  const testRacePhone = '0999000005';
+  const allPhase2Phones = [
+    testPhoneA,
+    testPhoneB,
+    testExpiredPhone,
+    testRevokedPhone,
+    testRacePhone,
+  ];
 
   beforeAll(async () => {
     process.env.ACTIVATION_ADMIN_KEY = adminKey;
@@ -55,8 +65,11 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
     prisma = app.get(PrismaService);
     jwtService = app.get(JwtService);
 
+    await prisma.activation.deleteMany({
+      where: { phoneNumber: { in: allPhase2Phones } },
+    });
     const leftoverUsers = await prisma.user.findMany({
-      where: { phoneNumber: { in: [testPhoneA, testPhoneB] } },
+      where: { phoneNumber: { in: allPhase2Phones } },
       select: { id: true },
     });
     const leftoverIds = leftoverUsers.map((u) => u.id);
@@ -152,37 +165,49 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
   });
 
   afterAll(async () => {
-    const targetIds = [
+    const raceUsers = await prisma.user.findMany({
+      where: { phoneNumber: { in: [testRacePhone] } },
+      select: { id: true },
+    });
+    const userIds = [
       testUserAId,
       testUserBId,
+      ...raceUsers.map((u) => u.id),
+    ].filter(Boolean);
+    const targetIds = [
+      ...userIds,
       testAccountAId,
       testAccountBId,
       ...createdActivationIds,
     ].filter(Boolean);
-    const userIds = [testUserAId, testUserBId].filter(Boolean);
     await prisma.adminAuditLog.deleteMany({
       where: {
         OR: [
-          { adminIdentifier: { in: [testPhoneA, testPhoneB] } },
+          { adminIdentifier: { in: allPhase2Phones } },
           ...(userIds.length > 0 ? [{ adminUserId: { in: userIds } }] : []),
           ...(targetIds.length > 0 ? [{ targetId: { in: targetIds } }] : []),
         ],
       },
     });
     await prisma.accountAdjustment.deleteMany({
-      where: { account: { userId: { in: [testUserAId, testUserBId] } } },
+      where: { account: { userId: { in: userIds } } },
     });
     await prisma.ledgerEntry.deleteMany({
-      where: { account: { userId: { in: [testUserAId, testUserBId] } } },
+      where: { account: { userId: { in: userIds } } },
     });
     await prisma.transaction.deleteMany({
-      where: { sourceAccount: { userId: { in: [testUserAId, testUserBId] } } },
+      where: { sourceAccount: { userId: { in: userIds } } },
     });
     await prisma.activation.deleteMany({
-      where: { userId: { in: [testUserAId, testUserBId] } },
+      where: {
+        OR: [
+          { userId: { in: userIds } },
+          { phoneNumber: { in: allPhase2Phones } },
+        ],
+      },
     });
     await prisma.user.deleteMany({
-      where: { id: { in: [testUserAId, testUserBId] } },
+      where: { id: { in: userIds } },
     });
     await app.close();
   });
@@ -281,17 +306,26 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
         .post('/api/activation/activate')
         .send({
           activationCode: validCode,
-          userId: testUserBId,
+          userId: testUserAId,
           installationId: 'android-demo-device-2',
         })
         .expect(409);
+
+      await request(app.getHttpServer())
+        .post('/api/activation/activate')
+        .send({
+          activationCode: validCode,
+          userId: testUserBId,
+          installationId: 'android-demo-device-2',
+        })
+        .expect(400);
     });
 
     it('prevents concurrent activation redemption from activating multiple installations', async () => {
       const genRes = await request(app.getHttpServer())
         .post('/api/activation/generate')
         .set('x-admin-key', adminKey)
-        .send({ ttlHours: 1 })
+        .send({ phoneNumber: testRacePhone, ttlHours: 1 })
         .expect(201);
 
       const raceId = genRes.body.data.id;
@@ -303,14 +337,14 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
           .post('/api/activation/activate')
           .send({
             activationCode: raceCode,
-            userId: testUserBId,
+            phoneNumber: testRacePhone,
             installationId: 'device-race-1',
           }),
         request(app.getHttpServer())
           .post('/api/activation/activate')
           .send({
             activationCode: raceCode,
-            userId: testUserBId,
+            phoneNumber: testRacePhone,
             installationId: 'device-race-2',
           }),
       ]);
@@ -319,13 +353,14 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
       expect(statuses).toEqual([200, 409]);
 
       await prisma.activation.delete({ where: { id: raceId } });
+      await prisma.user.deleteMany({ where: { phoneNumber: testRacePhone } });
     });
 
     it('rejects an expired activation code', async () => {
       const genRes = await request(app.getHttpServer())
         .post('/api/activation/generate')
         .set('x-admin-key', adminKey)
-        .send({ ttlHours: 1 })
+        .send({ phoneNumber: '0999000003', ttlHours: 1 })
         .expect(201);
 
       const expiredId = genRes.body.data.id;
@@ -349,7 +384,7 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
       const genRes = await request(app.getHttpServer())
         .post('/api/activation/generate')
         .set('x-admin-key', adminKey)
-        .send({ ttlHours: 1 })
+        .send({ phoneNumber: '0999000004', ttlHours: 1 })
         .expect(201);
 
       const revokedId = genRes.body.data.id;

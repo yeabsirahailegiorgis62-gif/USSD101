@@ -15,6 +15,7 @@ import {
 import { activationService } from '@/services/activationService';
 import { authService } from '@/services/authService';
 import type { UserProfile } from '@/types/api.types';
+import { ETHIOPIAN_MOBILE_REGEX, normalizeEthiopianPhone } from '@/utils/phone';
 
 export type AppRoute =
   | 'BOOTING'
@@ -101,7 +102,8 @@ interface AppStoreValue {
   goToActivation: (notice?: string) => void;
   handleActivated: (params: {
     phoneNumber: string;
-    pinSetupToken: string;
+    pinSetupToken?: string;
+    hasPin?: boolean;
   }) => void;
   handlePinConfigured: (phoneNumber: string) => void;
   handleAuthenticated: (user: UserProfile) => void;
@@ -187,9 +189,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [resolveStartupState]);
 
   const handleActivated = useCallback(
-    (params: { phoneNumber: string; pinSetupToken: string }) => {
-      setPhoneNumber(params.phoneNumber);
-      setStoredPhone(params.phoneNumber);
+    (params: { phoneNumber: string; pinSetupToken?: string; hasPin?: boolean }) => {
+      const normalized = normalizeEthiopianPhone(params.phoneNumber);
+      setPhoneNumber(normalized);
+      setStoredPhone(normalized);
+      if (params.hasPin || !params.pinSetupToken) {
+        setPinSetupToken(null);
+        setStoredPinSetupToken(null);
+        setSessionNotice('Account activated. Enter your PIN to unlock the dialer.');
+        setRoute('PIN_AUTH');
+        return;
+      }
       setPinSetupToken(params.pinSetupToken);
       setStoredPinSetupToken(params.pinSetupToken);
       setSessionNotice(null);
@@ -239,9 +249,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const goToPinAuth = useCallback((phone?: string, notice?: string) => {
     if (phone) {
-      setPhoneNumber(phone);
-      if (/^09\d{8}$/.test(phone)) {
-        setStoredPhone(phone);
+      const normalized = normalizeEthiopianPhone(phone);
+      setPhoneNumber(normalized);
+      if (ETHIOPIAN_MOBILE_REGEX.test(normalized)) {
+        setStoredPhone(normalized);
       }
     }
     setSessionNotice(notice ?? null);

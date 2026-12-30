@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { ApiRequestError } from '@/services/apiClient';
 import { authService } from '@/services/authService';
 import { useAppStore } from '@/store/useAppStore';
+import { ETHIOPIAN_MOBILE_REGEX, normalizeEthiopianPhone } from '@/utils/phone';
 
 export function PinLoginScreen() {
   const {
@@ -35,11 +36,14 @@ export function PinLoginScreen() {
         return;
       }
       payload = { email: trimmed.toLowerCase(), pin };
-    } else if (/^09\d{8}$/.test(trimmed)) {
-      payload = { phoneNumber: trimmed, pin };
     } else {
-      setError('Enter a valid 10-digit 09 mobile number or registered email.');
-      return;
+      const normalizedPhone = normalizeEthiopianPhone(trimmed);
+      if (ETHIOPIAN_MOBILE_REGEX.test(normalizedPhone)) {
+        payload = { phoneNumber: normalizedPhone, pin };
+      } else {
+        setError('Enter a valid 10-digit mobile number (09... or 07...).');
+        return;
+      }
     }
 
     if (!/^\d{4}$/.test(pin)) {

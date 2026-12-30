@@ -1,7 +1,6 @@
 import { Transform } from 'class-transformer';
 import {
   IsBoolean,
-  IsEmail,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -12,6 +11,10 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import {
+  ETHIOPIAN_MOBILE_REGEX,
+  transformEthiopianPhone,
+} from '../../../common/utils/phone';
 
 const emptyToUndefined = ({ value }: { value: unknown }) => {
   if (typeof value !== 'string') {
@@ -21,17 +24,18 @@ const emptyToUndefined = ({ value }: { value: unknown }) => {
   return trimmed === '' ? undefined : trimmed;
 };
 
-const trimLowerEmail = ({ value }: { value: unknown }) =>
-  typeof value === 'string' ? value.trim().toLowerCase() : value;
-
 const trimString = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
-export class RequestAccessDto {
-  @Transform(trimLowerEmail)
-  @IsEmail({}, { message: 'Enter a valid email address' })
-  @MaxLength(160)
-  email!: string;
+export class GenerateActivationDto {
+  @Transform(transformEthiopianPhone)
+  @IsOptional()
+  @IsString()
+  @Matches(ETHIOPIAN_MOBILE_REGEX, {
+    message:
+      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
+  })
+  phoneNumber?: string;
 
   @Transform(emptyToUndefined)
   @IsOptional()
@@ -39,22 +43,6 @@ export class RequestAccessDto {
   @MaxLength(80)
   fullName?: string;
 
-  @Transform(emptyToUndefined)
-  @IsOptional()
-  @IsString()
-  @Matches(/^09\d{8}$/, {
-    message: 'Mobile number must be a valid 10-digit Ethiopian number starting with 09',
-  })
-  phoneNumber?: string;
-
-  @Transform(emptyToUndefined)
-  @IsOptional()
-  @IsString()
-  @MaxLength(128)
-  installationId?: string;
-}
-
-export class GenerateActivationDto {
   @IsOptional()
   @IsUUID()
   userId?: string;
@@ -67,6 +55,15 @@ export class GenerateActivationDto {
 }
 
 export class VerifyActivationDto {
+  @Transform(transformEthiopianPhone)
+  @IsOptional()
+  @IsString()
+  @Matches(ETHIOPIAN_MOBILE_REGEX, {
+    message:
+      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
+  })
+  phoneNumber?: string;
+
   @Transform(trimString)
   @IsString()
   @IsNotEmpty()
@@ -89,26 +86,19 @@ export class ActivateDto {
   @IsUUID()
   userId?: string;
 
-  @Transform(({ value }) => {
-    const cleaned = emptyToUndefined({ value });
-    return typeof cleaned === 'string' ? cleaned.toLowerCase() : cleaned;
-  })
+  @Transform(transformEthiopianPhone)
   @IsOptional()
-  @IsEmail({}, { message: 'Enter a valid email address' })
-  @MaxLength(160)
-  email?: string;
+  @IsString()
+  @Matches(ETHIOPIAN_MOBILE_REGEX, {
+    message:
+      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
+  })
+  phoneNumber?: string;
 
   @Transform(emptyToUndefined)
   @IsOptional()
   @IsString()
-  @Matches(/^09\d{8}$/, {
-    message: 'Phone number must be a valid 10-digit Ethiopian mobile number starting with 09',
-  })
-  phoneNumber?: string;
-
-  @IsOptional()
-  @IsString()
-  @IsNotEmpty()
+  @MaxLength(128)
   installationId?: string;
 }
 
@@ -121,12 +111,13 @@ export class RevokeActivationDto {
   @IsUUID()
   userId?: string;
 
+  @Transform(emptyToUndefined)
   @IsOptional()
   @IsString()
+  @MaxLength(200)
   reason?: string;
 
   @IsOptional()
   @IsBoolean()
   revokeUser?: boolean;
 }
-
