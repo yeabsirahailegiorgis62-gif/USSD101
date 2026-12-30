@@ -25,14 +25,10 @@ import { AdminService } from './admin.service';
 import {
   AccountAdjustmentDto,
   AdminAccountListQueryDto,
-  AdminActivationListQueryDto,
   AdminAuditLogQueryDto,
-  AdminGenerateActivationDto,
   AdminMessageListQueryDto,
-  AdminRevokeActivationDto,
   AdminTransactionListQueryDto,
   CustomerListQueryDto,
-  DeactivateCustomerDto,
   UpdateCustomerStatusDto,
 } from './dto/admin.dto';
 
@@ -75,54 +71,6 @@ export class AdminController {
       admin.userId,
     );
     return okResponse('Customer status updated', result);
-  }
-
-  @Post('customers/:id/deactivate')
-  @HttpCode(HttpStatus.OK)
-  async deactivateCustomer(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() dto: DeactivateCustomerDto,
-    @CurrentUser() admin: AuthenticatedUser,
-  ) {
-    const result = await this.adminService.deactivateCustomer(
-      id,
-      dto,
-      admin.userId,
-    );
-    return okResponse('Customer account deactivated', result);
-  }
-
-  @Get('activations')
-  async listActivations(@Query() query: AdminActivationListQueryDto) {
-    const result = await this.adminService.listActivations(query);
-    return okResponse('Activations retrieved', result);
-  }
-
-  @Post('activations/generate')
-  async generateActivation(
-    @Body() dto: AdminGenerateActivationDto,
-    @CurrentUser() admin: AuthenticatedUser,
-  ) {
-    const result = await this.adminService.generateActivation(
-      dto,
-      admin.userId,
-    );
-    return okResponse('Activation code generated', result);
-  }
-
-  @Post('activations/:id/revoke')
-  @HttpCode(HttpStatus.OK)
-  async revokeActivation(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() dto: AdminRevokeActivationDto,
-    @CurrentUser() admin: AuthenticatedUser,
-  ) {
-    const result = await this.adminService.revokeActivation(
-      id,
-      dto,
-      admin.userId,
-    );
-    return okResponse('Activation revoked', result);
   }
 
   @Get('accounts')

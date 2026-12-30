@@ -22,6 +22,8 @@ function isNativeCapacitorRuntime(): boolean {
   return false;
 }
 
+const DEFAULT_PRODUCTION_API_URL = 'https://ussd-backend-rtok.onrender.com/api';
+
 export function resolveApiBaseUrl(): string {
   const configured = (import.meta.env.VITE_API_BASE_URL || '/api').trim();
   const normalized = configured.replace(/\/$/, '') || '/api';
@@ -36,7 +38,7 @@ export function resolveApiBaseUrl(): string {
     if (/^https?:\/\//i.test(normalized)) {
       return normalized;
     }
-    return 'http://10.0.2.2:3001/api';
+    return DEFAULT_PRODUCTION_API_URL;
   }
 
   return normalized;

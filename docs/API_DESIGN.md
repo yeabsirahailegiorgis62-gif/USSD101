@@ -31,32 +31,18 @@ Errors are formatted by `AllExceptionsFilter`:
 
 ---
 
-## 2. Activation Module (`/api/activation`)
+## 2. Authentication Module (`/api/auth`)
 
 | Method | Endpoint | Auth | Description |
 | --- | --- | --- | --- |
-| `POST` | `/api/activation/generate` | `AdminAuthGuard` | Generates a unique 8-character alphanumeric single-use code (24h default TTL), stores HMAC-SHA256 hash, returns plaintext code once. |
-| `POST` | `/api/activation/verify` | Public (`10 req/min` throttle) | Validates 8-character code existence, expiration, revocation, and unused state. |
-| `POST` | `/api/activation/activate` | Public (`10 req/min` throttle) | Atomically claims an `AVAILABLE` code, provisions/activates demo user & saving account, and issues a signed `activationCredential` (+ session `accessToken`). |
-| `POST` | `/api/activation/credential-status` | Public | Verifies the signed `activationCredential` and synchronizes revocation/active status with PostgreSQL. |
-| `GET` | `/api/activation/status` | `JwtAuthGuard` | Returns the authenticated user's activation status and history. |
-| `GET` | `/api/activation/admin/history` | `AdminAuthGuard` | Lists activation records (optionally filtered by `?userId=`). |
-| `POST` | `/api/activation/revoke` | `AdminAuthGuard` | Revokes an activation code (and optionally the user's activation + active sessions). |
-
----
-
-## 3. Authentication Module (`/api/auth`)
-
-| Method | Endpoint | Auth | Description |
-| --- | --- | --- | --- |
-| `POST` | `/api/auth/pin/setup` | Public (Rate-limited) | Sets initial 4-digit PIN (`/^\d{4}$/`) for an activated user without a PIN; stores bcrypt hash. |
-| `POST` | `/api/auth/pin/verify` | Public (Rate-limited) | Verifies 4-digit PIN, enforces failed-attempt lockout (`429` after 3 failures), creates DB `Session`, returns `{ accessToken, expiresAt, user }`. |
+| `POST` | `/api/auth/login` | Public (`10 req/min` throttle) | Authenticates customer email + password against PostgreSQL `passwordHash`, creates long-lived DB `Session` (`30d`), returns `{ accessToken, expiresAt, user }` without exposing secrets. |
+| `POST` | `/api/auth/pin/verify` | Public (`10 req/min` throttle) | Verifies 4-digit PIN, enforces failed-attempt lockout (`429` after 3 failures), creates DB `Session`, returns `{ accessToken, expiresAt, user }`. |
 | `POST` | `/api/auth/pin/change` | `JwtAuthGuard` (`10 req/min` throttle) | Verifies `currentPin` (`400` on mismatch, `429` lockout after 3 failures), rejects identical `newPin`, updates `pinHash` transactionally, and revokes all other active sessions for the user. |
 | `POST` | `/api/auth/logout` | `JwtAuthGuard` | Revokes the active `Session` row (`revokedAt = now()`). |
 
 ---
 
-## 4. Users Module (`/api/users`)
+## 3. Users Module (`/api/users`)
 
 | Method | Endpoint | Auth | Description |
 | --- | --- | --- | --- |
@@ -109,7 +95,7 @@ All endpoints require `JwtAuthGuard` (`Authorization: Bearer <accessToken>`). Se
 
 ---
 
-## 8. Admin Module (`/api/admin`)
+## 7. Admin Module (`/api/admin`)
 
 See [ADMIN_DASHBOARD.md](ADMIN_DASHBOARD.md) for provisioning, RBAC, and audit logging details. Resource endpoints enforce `JwtAuthGuard` + `RolesGuard` + `@Roles(UserRole.ACTIVATION_ADMIN)`.
 
@@ -118,14 +104,10 @@ See [ADMIN_DASHBOARD.md](ADMIN_DASHBOARD.md) for provisioning, RBAC, and audit l
 | `POST` | `/api/admin/auth/login` | Public (`5 req/min` throttle) | Authenticates an `ACTIVATION_ADMIN` with email + password, enforces failed-attempt lockout, creates `Session`. |
 | `GET` | `/api/admin/auth/me` | `ACTIVATION_ADMIN` JWT | Returns authenticated administrator profile. |
 | `POST` | `/api/admin/auth/logout` | `ACTIVATION_ADMIN` JWT | Revokes the active administrator `Session` and logs `ADMIN_LOGOUT`. |
-| `GET` | `/api/admin/dashboard` | `ACTIVATION_ADMIN` JWT | Returns operational metrics and recent transactions, activations, and messages. |
+| `GET` | `/api/admin/dashboard` | `ACTIVATION_ADMIN` JWT | Returns operational metrics and recent transactions and messages. |
 | `GET` | `/api/admin/customers` | `ACTIVATION_ADMIN` JWT | Paginated customer search (`?search=&status=&page=&limit=`). |
-| `GET` | `/api/admin/customers/:id` | `ACTIVATION_ADMIN` JWT | Returns customer profile, accounts, transactions, activations, and messages. |
+| `GET` | `/api/admin/customers/:id` | `ACTIVATION_ADMIN` JWT | Returns customer profile, accounts, transactions, and messages. |
 | `PATCH` | `/api/admin/customers/:id/status` | `ACTIVATION_ADMIN` JWT | Suspends or reactivates a customer with mandatory `reason`; revokes active sessions on suspend. |
-| `POST` | `/api/admin/customers/:id/deactivate` | `ACTIVATION_ADMIN` JWT | Deactivates an activated account (`activationStatus = REVOKED`), revokes activation codes, invalidates sessions, cancels USSD sessions, and logs `CUSTOMER_DEACTIVATED`. |
-| `GET` | `/api/admin/activations` | `ACTIVATION_ADMIN` JWT | Normalizes expired unused codes to `EXPIRED`, lists activation code records without hashes (`?search=&status=&page=&limit=`), and returns `summary` counts (`available`, `activated`, `expired`, `revoked`). |
-| `POST` | `/api/admin/activations/generate` | `ACTIVATION_ADMIN` JWT | Generates a single-use 8-character activation code (default 24h TTL) and records `ACTIVATION_GENERATED` audit log. |
-| `POST` | `/api/admin/activations/:id/revoke` | `ACTIVATION_ADMIN` JWT | Revokes an unused or active activation (`400` if already `REVOKED`) and records `ACTIVATION_REVOKED` audit log. |
 | `GET` | `/api/admin/accounts` | `ACTIVATION_ADMIN` JWT | Paginated account directory (`?search=&isActive=&page=&limit=`). |
 | `GET` | `/api/admin/accounts/:id` | `ACTIVATION_ADMIN` JWT | Returns account details, recent ledger entries, and recent balance adjustments including `actorRole`, `actorIdentifier`, and `actorUser`. |
 | `POST` | `/api/admin/accounts/:id/adjust` | `ACTIVATION_ADMIN` JWT | Executes an atomic, idempotent, `FOR UPDATE` row-locked `CREDIT`/`DEBIT` with `LedgerEntry`, `AccountAdjustment` (`actorRole: ADMIN`), and `AdminAuditLog`. |

@@ -4,6 +4,7 @@ import {
   IsNotEmpty,
   IsString,
   Matches,
+  MaxLength,
   ValidateIf,
 } from 'class-validator';
 import {
@@ -14,23 +15,17 @@ import {
 const emptyToUndefined = ({ value }: { value: unknown }) =>
   typeof value === 'string' && value.trim() === '' ? undefined : value;
 
-export class SetupPinDto {
-  @Transform(transformEthiopianPhone)
-  @IsString()
-  @IsNotEmpty()
-  @Matches(ETHIOPIAN_MOBILE_REGEX, {
-    message:
-      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
-  })
-  phoneNumber!: string;
+export class EmailLoginDto {
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsEmail({}, { message: 'Enter a valid email address.' })
+  email!: string;
 
   @IsString()
-  @Matches(/^\d{4}$/, { message: 'PIN must be exactly 4 digits' })
-  pin!: string;
-
-  @IsString()
-  @IsNotEmpty({ message: 'PIN setup proof token is required' })
-  pinSetupToken!: string;
+  @IsNotEmpty({ message: 'Enter your password.' })
+  @MaxLength(128)
+  password!: string;
 }
 
 export class VerifyPinDto {

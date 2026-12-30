@@ -102,7 +102,6 @@ model User {
   createdAt         DateTime         @default(now())
   updatedAt         DateTime         @updatedAt
 
-  activations          Activation[]
   accounts             Account[]
   beneficiaries        Beneficiary[]
   messages             Message[]
@@ -132,29 +131,6 @@ model Session {
   @@index([userId])
   @@index([expiresAt])
   @@map("sessions")
-}
-
-model Activation {
-  id                 String           @id @default(uuid())
-  activationCodeHash String           @unique
-  status             ActivationStatus @default(GENERATED)
-  expiresAt          DateTime
-  usedAt             DateTime?
-  activatedAt        DateTime?
-  revokedAt          DateTime?
-  revokedReason      String?
-  installationId     String?
-  createdByAdminId   String?
-  pinSetupTokenHash  String?
-  pinSetupExpiresAt  DateTime?
-  createdAt          DateTime         @default(now())
-  userId             String?
-
-  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
-
-  @@index([userId])
-  @@index([status])
-  @@map("activations")
 }
 
 model Account {

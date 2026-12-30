@@ -11,56 +11,7 @@ export interface ApiErrorPayload {
   timestamp: string;
 }
 
-export type ActivationStatus =
-  | 'UNACTIVATED'
-  | 'PENDING'
-  | 'GENERATED'
-  | 'AVAILABLE'
-  | 'USED'
-  | 'ACTIVATED'
-  | 'EXPIRED'
-  | 'REVOKED'
-  | 'SUSPENDED';
-
-export interface InstallationStatusResult {
-  isActivated: boolean;
-  activationStatus: ActivationStatus;
-  hasPin: boolean;
-  phoneNumber: string | null;
-}
-
-export interface VerifyActivationResult {
-  valid: boolean;
-  activationId: string;
-  status: ActivationStatus;
-  expiresAt: string;
-}
-
-export interface ActivateResult {
-  id: string;
-  status: ActivationStatus;
-  usedAt: string;
-  activatedAt: string;
-  expiresAt: string;
-  installationId: string | null;
-  userId: string;
-  activationCredential: string;
-  accessToken?: string;
-  sessionExpiresAt?: string;
-  pinSetupToken?: string;
-  hasPin?: boolean;
-  phoneNumber?: string;
-  fullName?: string;
-  user?: UserProfile;
-}
-
-export interface CredentialSyncResult {
-  active: boolean;
-  status: ActivationStatus | 'INVALID';
-  activationId?: string;
-  reason?: string;
-  user?: UserProfile;
-}
+export type AccountStatus = 'ACTIVATED' | 'SUSPENDED' | 'PENDING' | 'REVOKED';
 
 export interface AccountSummary {
   id: string;
@@ -75,12 +26,13 @@ export interface UserProfile {
   id: string;
   fullName: string;
   phoneNumber: string;
+  email?: string | null;
   role: 'DEMO_USER' | 'ACTIVATION_ADMIN';
-  activationStatus: ActivationStatus;
+  activationStatus: AccountStatus;
   accounts?: AccountSummary[];
 }
 
-export interface PinVerifyResult {
+export interface AuthSessionResult {
   accessToken: string;
   expiresAt: string;
   user: UserProfile;

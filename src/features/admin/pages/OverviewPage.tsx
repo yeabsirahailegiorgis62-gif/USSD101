@@ -86,7 +86,7 @@ export function OverviewPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <p className="text-xs text-slate-500">
-          Live operational snapshot across customers, accounts, activations, and transactions.
+          Live operational snapshot across customers, accounts, and transactions.
         </p>
         <button
           type="button"
@@ -150,76 +150,41 @@ export function OverviewPage() {
           )}
         </div>
 
-        {/* Recent Activations */}
+        {/* Recent In-App Messages */}
         <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70">
             <h2 className="text-sm font-semibold text-slate-900">
-              Recent Activation Activity
+              Recent In-App Messages
             </h2>
           </div>
-          {data.recentActivations.length === 0 ? (
-            <EmptyState title="No activation records yet" />
+          {data.recentMessages.length === 0 ? (
+            <EmptyState title="No notifications yet" />
           ) : (
             <div className="divide-y divide-slate-100">
-              {data.recentActivations.map((act) => (
+              {data.recentMessages.map((msg) => (
                 <div
-                  key={act.id}
-                  className="px-4 py-3 flex items-center justify-between gap-3 text-xs"
+                  key={msg.id}
+                  className="px-4 py-3 flex items-start justify-between gap-4 text-xs"
                 >
                   <div className="min-w-0">
-                    <p className="font-medium text-slate-900 truncate">
-                      {act.user?.fullName ??
-                        (act.status === 'AVAILABLE'
-                          ? 'Unused Activation Code'
-                          : 'One-Time Activation')}
+                    <p className="font-medium text-slate-900">
+                      {msg.sender} &rarr; {msg.user.fullName} ({msg.user.phoneNumber})
                     </p>
-                    <p className="text-slate-500 mt-0.5">
-                      {act.id.slice(0, 8)} &middot;{' '}
-                      {formatDateTime(act.createdAt)}
+                    <p className="text-slate-600 mt-1 line-clamp-2">
+                      {msg.messageBody.replace(/\n+/g, ' ')}
                     </p>
                   </div>
-                  <StatusBadge status={act.status} />
+                  <div className="text-right shrink-0 space-y-1">
+                    <StatusBadge status={msg.isRead ? 'COMPLETED' : 'AVAILABLE'} />
+                    <p className="text-[11px] text-slate-400">
+                      {formatDateTime(msg.createdAt)}
+                    </p>
+                  </div>
                 </div>
               ))}
             </div>
           )}
         </div>
-      </div>
-
-      {/* Recent In-App Messages */}
-      <div className="rounded-xl bg-white border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70">
-          <h2 className="text-sm font-semibold text-slate-900">
-            Recent In-App Messages
-          </h2>
-        </div>
-        {data.recentMessages.length === 0 ? (
-          <EmptyState title="No notifications yet" />
-        ) : (
-          <div className="divide-y divide-slate-100">
-            {data.recentMessages.map((msg) => (
-              <div
-                key={msg.id}
-                className="px-4 py-3 flex items-start justify-between gap-4 text-xs"
-              >
-                <div className="min-w-0">
-                  <p className="font-medium text-slate-900">
-                    {msg.sender} &rarr; {msg.user.fullName} ({msg.user.phoneNumber})
-                  </p>
-                  <p className="text-slate-600 mt-1 line-clamp-2">
-                    {msg.messageBody.replace(/\n+/g, ' ')}
-                  </p>
-                </div>
-                <div className="text-right shrink-0 space-y-1">
-                  <StatusBadge status={msg.isRead ? 'COMPLETED' : 'AVAILABLE'} />
-                  <p className="text-[11px] text-slate-400">
-                    {formatDateTime(msg.createdAt)}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );

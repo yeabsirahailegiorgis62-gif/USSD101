@@ -6,8 +6,8 @@ An Android-style mobile application prototype demonstrating the Commercial Bank 
 
 ## Current Capabilities
 
-- **Android-Style Customer App (`Phone` at `/`):** Single-field one-time activation screen (`Activation Code` -> `Activate`), signed credential storage on device with offline launch resilience and online revocation sync, dialer (`*889#`) matching the reference interface (dark dialer, contextual `+` icon, static dimmed handset + 4-dot `#252527` bottom USSD loading pill), backend-authoritative USSD engine supporting the full 10-item CBE main menu (`1:My Account`, `2:Transfer to CBE Account` with recipient account, recipient full name entry, amount, reason, PIN, and completion prompts, read-only `3:Beneficiary`, `10:Next`, and `1:Back` notices for reserved options `4..9`), logo-free `CBE` SMS thread/banner/Transaction Receipt view, and customer Settings (account holder name editing, ledger-backed balance configuration, PIN change with 3-attempt lockout, and session-revoking `Lock application` / `Logout` controls).
-- **Private Admin Dashboard (`/admin`):** CLI-bootstrapped `ACTIVATION_ADMIN` RBAC portal featuring **Activation Management** (one-click 8-character activation code generation with 24-hour TTL and Copy button, status tracking for Unused/Activated/Expired/Revoked, and code revocation), customer inspection/suspension/deactivation, ledger-backed audited balance adjustments with clear `ADMIN`/`CUSTOMER`/`SYSTEM` actor attribution, immutable transactions with `senderName` snapshots and receipts, message monitoring, and audit logs.
+- **Android-Style Customer App (`Phone` at `/`):** Email and password login screen (`POST /api/auth/login`) with show/hide password toggle, persistent encrypted session storage on device (`Android KeyStore` AES-GCM / web `localStorage`), automatic offline-capable session restore across app restarts, dialer (`*889#`) matching the reference interface (dark dialer, contextual `+` icon, static dimmed handset + 4-dot `#252527` bottom USSD loading pill), backend-authoritative USSD engine supporting the full 10-item CBE main menu (`1:My Account`, `2:Transfer to CBE Account`, `3:Beneficiary`, `10:Next`), logo-free `CBE` SMS thread/banner/Transaction Receipt view, and customer Settings (account holder name editing, ledger-backed balance configuration, banking PIN change, and `Logout` returning to Login).
+- **Private Admin Dashboard (`/admin`):** CLI-bootstrapped `ACTIVATION_ADMIN` RBAC portal featuring live metrics, customer inspection/suspension/reactivation, ledger-backed audited balance adjustments with clear `ADMIN`/`CUSTOMER`/`SYSTEM` actor attribution, immutable transactions with `senderName` snapshots and receipts, message monitoring, and audit logs.
 
 ## Tech Stack
 
@@ -61,7 +61,6 @@ An Android-style mobile application prototype demonstrating the Commercial Bank 
      --name "CBE Simulator Admin" \
      --phone "0900000001"
    ```
-   *(You will be prompted interactively for the password with hidden input; `--password` / `-p` flags are rejected to prevent shell-history or process-list exposure. Password must be at least 12 characters with uppercase, lowercase, and numeric characters. Duplicate email/phone provisioning is rejected.)*
 
 7. **Run unified dev servers (`5173` frontend + `3001` backend):**
    ```bash
@@ -78,18 +77,3 @@ An Android-style mobile application prototype demonstrating the Commercial Bank 
    # Backend
    cd server && npm test && npm run typecheck && npm run build
    ```
-
-## Documentation
-
-- [Project Overview](docs/PROJECT_OVERVIEW.md)
-- [Reference Fidelity Spec](REFERENCE_FIDELITY_SPEC.md)
-- [System Architecture](docs/SYSTEM_ARCHITECTURE.md)
-- [Database Design](docs/DATABASE_DESIGN.md)
-- [API Design](docs/API_DESIGN.md)
-- [Activation Flow](docs/ACTIVATION_FLOW.md)
-- [Authentication Flow](docs/AUTHENTICATION_FLOW.md)
-- [USSD Engine](docs/USSD_ENGINE.md)
-- [Transaction Engine](docs/TRANSACTION_ENGINE.md)
-- [Admin Dashboard](docs/ADMIN_DASHBOARD.md)
-- [Development Roadmap](docs/DEVELOPMENT_ROADMAP.md)
-

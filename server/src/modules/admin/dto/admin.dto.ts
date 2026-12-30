@@ -1,6 +1,5 @@
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import {
-  IsBoolean,
   IsDateString,
   IsEmail,
   IsIn,
@@ -8,16 +7,12 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
   Max,
   MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
-
-const trimEmptyToUndefined = ({ value }: { value: unknown }) =>
-  typeof value === 'string' && value.trim() === '' ? undefined : value;
 
 export class AdminLoginDto {
   @IsEmail({}, { message: 'Valid administrator email is required' })
@@ -63,52 +58,6 @@ export class UpdateCustomerStatusDto {
   @IsNotEmpty({ message: 'Reason for status change is required' })
   @MaxLength(200)
   reason!: string;
-}
-
-export class AdminGenerateActivationDto {
-  @IsOptional()
-  @IsUUID('4')
-  userId?: string;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(720)
-  ttlHours?: number;
-}
-
-export class DeactivateCustomerDto {
-  @Transform(trimEmptyToUndefined)
-  @IsOptional()
-  @IsString()
-  @MaxLength(200)
-  reason?: string;
-}
-
-export class AdminActivationListQueryDto extends PaginationQueryDto {
-  @IsOptional()
-  @IsIn([
-    'GENERATED',
-    'AVAILABLE',
-    'USED',
-    'ACTIVATED',
-    'EXPIRED',
-    'REVOKED',
-    'PENDING',
-  ])
-  status?: string;
-}
-
-export class AdminRevokeActivationDto {
-  @IsOptional()
-  @IsString()
-  @MaxLength(200)
-  reason?: string;
-
-  @IsOptional()
-  @IsBoolean()
-  revokeUser?: boolean;
 }
 
 export class AdminAccountListQueryDto extends PaginationQueryDto {

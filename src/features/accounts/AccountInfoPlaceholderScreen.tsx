@@ -98,12 +98,22 @@ export function AccountInfoPlaceholderScreen({
           </div>
           <div className="border-t border-neutral-800 pt-3">
             <p className="text-[11px] uppercase tracking-wider text-neutral-500">
-              Activation Status
+              Account Status
             </p>
             <p className="text-xs font-medium text-emerald-400 mt-0.5">
               {user?.activationStatus ?? 'ACTIVATED'}
             </p>
           </div>
+          {user?.email && (
+            <div className="border-t border-neutral-800 pt-3">
+              <p className="text-[11px] uppercase tracking-wider text-neutral-500">
+                Email Address
+              </p>
+              <p className="text-sm font-medium text-white mt-0.5 break-all">
+                {user.email}
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl bg-neutral-900/80 border border-neutral-800/80 p-4 space-y-3">

@@ -12,6 +12,7 @@ const SAFE_USER_SELECT = {
   id: true,
   fullName: true,
   phoneNumber: true,
+  email: true,
   role: true,
   activationStatus: true,
   createdAt: true,

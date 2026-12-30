@@ -23,18 +23,13 @@ import {
   normalizeNotificationSender,
 } from '../notifications/notifications.service';
 import { AccountsService } from '../accounts/accounts.service';
-import { ActivationService } from '../activation/activation.service';
 import { AdminAuditService } from './admin-audit.service';
 import {
   AccountAdjustmentDto,
   AdminAccountListQueryDto,
-  AdminActivationListQueryDto,
-  AdminGenerateActivationDto,
   AdminMessageListQueryDto,
-  AdminRevokeActivationDto,
   AdminTransactionListQueryDto,
   CustomerListQueryDto,
-  DeactivateCustomerDto,
   UpdateCustomerStatusDto,
 } from './dto/admin.dto';
 
@@ -42,7 +37,6 @@ import {
 export class AdminService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly activationService: ActivationService,
     private readonly accountsService: AccountsService,
     private readonly auditService: AdminAuditService,
   ) {}
@@ -72,7 +66,6 @@ export class AdminService {
       totalAccounts,
       transferAgg,
       recentTransactions,
-      recentActivations,
       recentMessages,
     ] = await Promise.all([
       this.prisma.user.count({ where: { role: UserRole.DEMO_USER } }),
@@ -119,19 +112,6 @@ export class AdminService {
           adjustment: { select: { adjustmentType: true, actorRole: true } },
         },
       }),
-      this.prisma.activation.findMany({
-        orderBy: { createdAt: 'desc' },
-        take: 5,
-        select: {
-          id: true,
-          status: true,
-          expiresAt: true,
-          activatedAt: true,
-          revokedAt: true,
-          createdAt: true,
-          user: { select: { id: true, fullName: true, phoneNumber: true } },
-        },
-      }),
       this.prisma.message.findMany({
         orderBy: { createdAt: 'desc' },
         take: 5,
@@ -171,7 +151,6 @@ export class AdminService {
         adjustmentActorRole: tx.adjustment?.actorRole ?? null,
         adjustmentType: tx.adjustment?.adjustmentType ?? null,
       })),
-      recentActivations,
       recentMessages: recentMessages.map((msg) => ({
         ...msg,
         sender: normalizeNotificationSender(msg.sender),
@@ -257,21 +236,6 @@ export class AdminService {
             balance: true,
             currency: true,
             isActive: true,
-            createdAt: true,
-          },
-        },
-        activations: {
-          orderBy: { createdAt: 'desc' },
-          take: 10,
-          select: {
-            id: true,
-            status: true,
-            expiresAt: true,
-            usedAt: true,
-            activatedAt: true,
-            revokedAt: true,
-            revokedReason: true,
-            installationId: true,
             createdAt: true,
           },
         },
@@ -455,236 +419,6 @@ export class AdminService {
     });
 
     return updated;
-  }
-
-  async deactivateCustomer(
-    customerId: string,
-    dto: DeactivateCustomerDto,
-    adminUserId: string,
-  ) {
-    const customer = await this.prisma.user.findUnique({
-      where: { id: customerId },
-      select: {
-        id: true,
-        fullName: true,
-        phoneNumber: true,
-        role: true,
-        activationStatus: true,
-      },
-    });
-
-    if (!customer || customer.role !== UserRole.DEMO_USER) {
-      throw new NotFoundException('Customer not found');
-    }
-
-    if (customer.activationStatus === ActivationStatus.REVOKED) {
-      throw new BadRequestException('Customer account is already deactivated');
-    }
-
-    const reason = dto.reason?.trim() || 'Deactivated by administrator';
-    const adminIdentifier = await this.getAdminIdentifier(adminUserId);
-    const now = new Date();
-
-    return this.prisma.$transaction(async (tx) => {
-      const updatedUser = await tx.user.update({
-        where: { id: customerId },
-        data: { activationStatus: ActivationStatus.REVOKED },
-        select: {
-          id: true,
-          fullName: true,
-          phoneNumber: true,
-          activationStatus: true,
-          updatedAt: true,
-        },
-      });
-
-      const revokedActivations = await tx.activation.updateMany({
-        where: {
-          userId: customerId,
-          status: { not: ActivationStatus.REVOKED },
-        },
-        data: {
-          status: ActivationStatus.REVOKED,
-          revokedAt: now,
-          revokedReason: reason,
-        },
-      });
-
-      await tx.session.updateMany({
-        where: { userId: customerId, revokedAt: null },
-        data: { revokedAt: now },
-      });
-
-      await tx.ussdSession.updateMany({
-        where: { userId: customerId, status: 'ACTIVE' },
-        data: { status: 'CANCELLED', lastActivityAt: now },
-      });
-
-      await this.auditService.record(
-        {
-          adminUserId,
-          adminIdentifier,
-          actionType: 'CUSTOMER_DEACTIVATED',
-          targetType: 'USER',
-          targetId: customerId,
-          outcome: 'SUCCESS',
-          metadata: {
-            phoneNumber: customer.phoneNumber,
-            previousStatus: customer.activationStatus,
-            newStatus: ActivationStatus.REVOKED,
-            revokedActivationsCount: revokedActivations.count,
-            reason,
-          },
-        },
-        tx,
-      );
-
-      return {
-        ...updatedUser,
-        revokedActivationsCount: revokedActivations.count,
-        deactivatedAt: now,
-      };
-    });
-  }
-
-  async listActivations(query: AdminActivationListQueryDto) {
-    await this.activationService.expireStaleAvailableCodes();
-
-    const page = query.page ?? 1;
-    const limit = query.limit ?? 20;
-    const skip = (page - 1) * limit;
-    const search = query.search?.trim();
-
-    const where: Prisma.ActivationWhereInput = {
-      ...(query.status
-        ? { status: query.status as ActivationStatus }
-        : {}),
-      ...(search
-        ? {
-            OR: [
-              { id: { contains: search, mode: 'insensitive' } },
-              { installationId: { contains: search, mode: 'insensitive' } },
-              {
-                user: {
-                  is: {
-                    OR: [
-                      { fullName: { contains: search, mode: 'insensitive' } },
-                      { phoneNumber: { contains: search, mode: 'insensitive' } },
-                    ],
-                  },
-                },
-              },
-            ],
-          }
-        : {}),
-    };
-
-    const [items, total, availableCount, activatedCount, expiredCount, revokedCount] =
-      await Promise.all([
-        this.prisma.activation.findMany({
-          where,
-          orderBy: { createdAt: 'desc' },
-          skip,
-          take: limit,
-          select: {
-            id: true,
-            status: true,
-            expiresAt: true,
-            usedAt: true,
-            activatedAt: true,
-            revokedAt: true,
-            revokedReason: true,
-            installationId: true,
-            createdByAdminId: true,
-            createdAt: true,
-            userId: true,
-            user: {
-              select: {
-                id: true,
-                fullName: true,
-                phoneNumber: true,
-                activationStatus: true,
-              },
-            },
-          },
-        }),
-        this.prisma.activation.count({ where }),
-        this.prisma.activation.count({
-          where: { status: ActivationStatus.AVAILABLE },
-        }),
-        this.prisma.activation.count({
-          where: { status: ActivationStatus.ACTIVATED },
-        }),
-        this.prisma.activation.count({
-          where: { status: ActivationStatus.EXPIRED },
-        }),
-        this.prisma.activation.count({
-          where: { status: ActivationStatus.REVOKED },
-        }),
-      ]);
-
-    return {
-      items,
-      pagination: this.buildPagination(page, limit, total),
-      summary: {
-        available: availableCount,
-        activated: activatedCount,
-        expired: expiredCount,
-        revoked: revokedCount,
-      },
-    };
-  }
-
-  async generateActivation(
-    dto: AdminGenerateActivationDto,
-    adminUserId: string,
-  ) {
-    const result = await this.activationService.generateCode(dto, adminUserId);
-    const adminIdentifier = await this.getAdminIdentifier(adminUserId);
-
-    await this.auditService.record({
-      adminUserId,
-      adminIdentifier,
-      actionType: 'ACTIVATION_GENERATED',
-      targetType: 'ACTIVATION',
-      targetId: result.id,
-      outcome: 'SUCCESS',
-      metadata: {
-        boundUserId: result.userId,
-        expiresAt: result.expiresAt,
-      },
-    });
-
-    return result;
-  }
-
-  async revokeActivation(
-    activationId: string,
-    dto: AdminRevokeActivationDto,
-    adminUserId: string,
-  ) {
-    const result = await this.activationService.revoke({
-      activationId,
-      reason: dto.reason,
-      revokeUser: dto.revokeUser,
-    });
-    const adminIdentifier = await this.getAdminIdentifier(adminUserId);
-
-    await this.auditService.record({
-      adminUserId,
-      adminIdentifier,
-      actionType: 'ACTIVATION_REVOKED',
-      targetType: 'ACTIVATION',
-      targetId: activationId,
-      outcome: 'SUCCESS',
-      metadata: {
-        revokedCount: result.revokedCount,
-        reason: dto.reason ?? 'Revoked by administrator',
-        revokeUser: dto.revokeUser !== false,
-      },
-    });
-
-    return result;
   }
 
   async listAccounts(query: AdminAccountListQueryDto) {

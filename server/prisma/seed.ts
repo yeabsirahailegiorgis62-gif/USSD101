@@ -215,30 +215,52 @@ async function main(): Promise<void> {
     },
   });
 
-  const existingQuickAct = await prisma.activation.findFirst({
-    where: { userId: quickUser.id, status: ActivationStatus.ACTIVATED },
+  const existingSharedUser = await prisma.user.findUnique({
+    where: { email: 'professor@gmail.com' },
+    select: { id: true, pinHash: true },
   });
-  if (!existingQuickAct) {
-    await prisma.activation.upsert({
-      where: {
-        activationCodeHash:
-          '7c6c2d4c5fdcda12ee8c294d0eccf2123cbca9dde8b30d959e4f4793c65593ed',
-      },
-      update: {
-        userId: quickUser.id,
-        status: ActivationStatus.ACTIVATED,
-      },
-      create: {
-        activationCodeHash:
-          '7c6c2d4c5fdcda12ee8c294d0eccf2123cbca9dde8b30d959e4f4793c65593ed',
-        status: ActivationStatus.ACTIVATED,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-        usedAt: new Date(),
-        activatedAt: new Date(),
-        userId: quickUser.id,
-      },
-    });
-  }
+
+  const sharedPassword = process.env.SHARED_DEMO_PASSWORD ?? 'USSD123.321';
+  const sharedPasswordHash = await bcrypt.hash(sharedPassword, saltRounds);
+  const sharedPinHash = existingSharedUser?.pinHash ?? pinHash;
+
+  const sharedUser = await prisma.user.upsert({
+    where: { email: 'professor@gmail.com' },
+    update: {
+      passwordHash: sharedPasswordHash,
+      pinHash: sharedPinHash,
+      role: UserRole.DEMO_USER,
+      activationStatus: ActivationStatus.ACTIVATED,
+      failedPinAttempts: 0,
+      lockedUntil: null,
+    },
+    create: {
+      fullName: 'Demo User',
+      phoneNumber: '0911000999',
+      email: 'professor@gmail.com',
+      passwordHash: sharedPasswordHash,
+      pinHash: sharedPinHash,
+      role: UserRole.DEMO_USER,
+      activationStatus: ActivationStatus.ACTIVATED,
+    },
+  });
+
+  await prisma.account.upsert({
+    where: { accountNumber: '1000911000999' },
+    update: {
+      userId: sharedUser.id,
+      accountType: AccountType.SAVING,
+      isActive: true,
+    },
+    create: {
+      userId: sharedUser.id,
+      accountNumber: '1000911000999',
+      accountType: AccountType.SAVING,
+      balance: '25000.00',
+      currency: 'ETB',
+      isActive: true,
+    },
+  });
 
   console.log('Seed completed for demo customer:', demoUser.fullName, demoUser.phoneNumber);
 }

@@ -64,22 +64,6 @@ Transaction (1) ---- (0..1) AccountAdjustment
 | `revokedAt` | `DateTime?` | Populated on logout or admin revocation |
 | `createdAt` | `DateTime` | Default `now()` |
 
-### `activations` (`Activation`)
-| Column | Type | Constraints / Notes |
-| --- | --- | --- |
-| `id` | `UUID` | Primary key |
-| `activationCodeHash` | `String` | Unique HMAC-SHA256 hash of 8-character activation code |
-| `status` | `ActivationStatus` | `GENERATED`, `AVAILABLE`, `USED`, `ACTIVATED`, `EXPIRED`, `REVOKED` |
-| `expiresAt` | `DateTime` | Expiration timestamp |
-| `usedAt` | `DateTime?` | Timestamp when claimed |
-| `activatedAt` | `DateTime?` | Set when successfully activated |
-| `revokedAt` | `DateTime?` | Set when revoked by admin |
-| `revokedReason` | `String?` | Optional revocation reason |
-| `installationId` | `String?` | Bound device/installation identifier |
-| `createdByAdminId` | `String?` | Admin identifier that generated the code |
-| `createdAt` | `DateTime` | Default `now()` |
-| `userId` | `UUID?` | Optional FK -> `users.id` (SetNull) |
-
 ### `accounts` (`Account`)
 | Column | Type | Constraints / Notes |
 | --- | --- | --- |

@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -10,11 +9,13 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { ActivationStatus, Prisma } from '@prisma/client';
+import { AccountType, ActivationStatus, Prisma, UserRole } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
-import { ChangePinDto, SetupPinDto, VerifyPinDto } from './dto/auth.dto';
+import { ChangePinDto, EmailLoginDto, VerifyPinDto } from './dto/auth.dto';
+
+const PERSISTENT_LOGIN_JWT_TTL = '30d';
 
 @Injectable()
 export class AuthenticationService {
@@ -96,75 +97,115 @@ export class AuthenticationService {
     throw new UnauthorizedException(message);
   }
 
-  async setupPin(dto: SetupPinDto) {
-    const user = await this.prisma.user.findUnique({
-      where: { phoneNumber: dto.phoneNumber },
+  private async issueSession(
+    user: {
+      id: string;
+      fullName: string;
+      phoneNumber: string;
+      email: string | null;
+      role: UserRole;
+      activationStatus: ActivationStatus;
+      accounts?: Array<{
+        id: string;
+        accountNumber: string;
+        accountType: AccountType;
+        balance: Prisma.Decimal;
+        currency: string;
+        isActive: boolean;
+      }>;
+    },
+    now: Date,
+    expiresIn?: string,
+  ) {
+    const sessionId = randomUUID();
+    const payload = {
+      sub: user.id,
+      sid: sessionId,
+      phoneNumber: user.phoneNumber,
+      role: user.role,
+    };
+    const token = expiresIn
+      ? await this.jwtService.signAsync(payload, { expiresIn })
+      : await this.jwtService.signAsync(payload);
+
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const decoded = this.jwtService.decode(token) as { exp?: number } | null;
+    const expiresAt = decoded?.exp
+      ? new Date(decoded.exp * 1000)
+      : new Date(now.getTime() + 60 * 60 * 1000);
+
+    await this.prisma.session.create({
+      data: {
+        id: sessionId,
+        userId: user.id,
+        tokenHash,
+        expiresAt,
+      },
     });
 
-    if (!user) {
-      throw new NotFoundException('User account not found');
+    return {
+      accessToken: token,
+      expiresAt,
+      user: {
+        id: user.id,
+        fullName: user.fullName,
+        phoneNumber: user.phoneNumber,
+        email: user.email,
+        role: user.role,
+        activationStatus: user.activationStatus,
+        ...(user.accounts
+          ? {
+              accounts: user.accounts.map((acc) => ({
+                ...acc,
+                balance: acc.balance.toFixed(2),
+              })),
+            }
+          : {}),
+      },
+    };
+  }
+
+  async login(dto: EmailLoginDto) {
+    const cleanEmail = dto.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email: cleanEmail },
+      include: {
+        accounts: {
+          select: {
+            id: true,
+            accountNumber: true,
+            accountType: true,
+            balance: true,
+            currency: true,
+            isActive: true,
+          },
+        },
+      },
+    });
+
+    if (!user || user.role !== UserRole.DEMO_USER || !user.passwordHash) {
+      throw new UnauthorizedException(
+        'Invalid email or password. Please try again.',
+      );
+    }
+
+    const isPasswordValid = await bcrypt.compare(
+      dto.password,
+      user.passwordHash,
+    );
+    if (!isPasswordValid) {
+      throw new UnauthorizedException(
+        'Invalid email or password. Please try again.',
+      );
     }
 
     if (user.activationStatus !== ActivationStatus.ACTIVATED) {
-      throw new ForbiddenException('User must be activated before setting a PIN');
+      throw new ForbiddenException(
+        'This account is suspended. Please contact an administrator.',
+      );
     }
 
-    if (user.pinHash) {
-      throw new ConflictException('PIN is already configured; use change PIN instead');
-    }
-
-    const tokenHash = createHash('sha256')
-      .update(dto.pinSetupToken.trim())
-      .digest('hex');
-    const now = new Date();
-    const pinHash = await bcrypt.hash(dto.pin, this.getSaltRounds());
-
-    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      const activation = await tx.activation.findFirst({
-        where: {
-          userId: user.id,
-          status: ActivationStatus.ACTIVATED,
-          pinSetupTokenHash: tokenHash,
-          pinSetupExpiresAt: { gt: now },
-        },
-      });
-
-      if (!activation) {
-        throw new UnauthorizedException('Invalid or expired PIN setup token');
-      }
-
-      // Single-use token consumption
-      const consumed = await tx.activation.updateMany({
-        where: {
-          id: activation.id,
-          pinSetupTokenHash: tokenHash,
-        },
-        data: {
-          pinSetupTokenHash: null,
-          pinSetupExpiresAt: null,
-        },
-      });
-
-      if (consumed.count !== 1) {
-        throw new UnauthorizedException('PIN setup token has already been used');
-      }
-
-      return tx.user.update({
-        where: { id: user.id },
-        data: {
-          pinHash,
-          failedPinAttempts: 0,
-          lockedUntil: null,
-        },
-        select: {
-          id: true,
-          fullName: true,
-          phoneNumber: true,
-          role: true,
-          activationStatus: true,
-        },
-      });
-    });
+    return this.issueSession(user, new Date(), PERSISTENT_LOGIN_JWT_TTL);
   }
 
   async verifyPin(dto: VerifyPinDto) {
@@ -206,40 +247,7 @@ export class AuthenticationService {
       },
     });
 
-    const sessionId = randomUUID();
-    const token = await this.jwtService.signAsync({
-      sub: user.id,
-      sid: sessionId,
-      phoneNumber: user.phoneNumber,
-      role: user.role,
-    });
-
-    const tokenHash = createHash('sha256').update(token).digest('hex');
-    const decoded = this.jwtService.decode(token) as { exp?: number } | null;
-    const expiresAt = decoded?.exp
-      ? new Date(decoded.exp * 1000)
-      : new Date(now.getTime() + 60 * 60 * 1000);
-
-    await this.prisma.session.create({
-      data: {
-        id: sessionId,
-        userId: user.id,
-        tokenHash,
-        expiresAt,
-      },
-    });
-
-    return {
-      accessToken: token,
-      expiresAt,
-      user: {
-        id: user.id,
-        fullName: user.fullName,
-        phoneNumber: user.phoneNumber,
-        role: user.role,
-        activationStatus: user.activationStatus,
-      },
-    };
+    return this.issueSession(user, now);
   }
 
   async changePin(

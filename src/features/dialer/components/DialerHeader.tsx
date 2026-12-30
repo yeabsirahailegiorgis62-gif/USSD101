@@ -10,7 +10,7 @@ export function DialerHeader({
   hasDigits = false,
   onSelectDialerNotice,
 }: DialerHeaderProps) {
-  const { setOverlay, lockApplication, logoutApplication } = useAppStore();
+  const { setOverlay, logoutApplication } = useAppStore();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -140,17 +140,6 @@ export function DialerHeader({
               Account information
             </button>
             <div className="my-1 border-t border-neutral-800" />
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenuOpen(false);
-                void lockApplication();
-              }}
-              className="w-full text-left px-4 py-2.5 text-sm text-neutral-100 hover:bg-neutral-800 active:bg-neutral-700 transition-colors"
-            >
-              Lock application
-            </button>
             <button
               type="button"
               role="menuitem"

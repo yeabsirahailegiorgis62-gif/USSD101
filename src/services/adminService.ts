@@ -1,12 +1,10 @@
 import type {
   AdminAccountDetail,
   AdminAccountItem,
-  AdminActivationItem,
   AdminAuditLogItem,
   AdminCustomerDetail,
   AdminCustomerItem,
   AdminDashboardData,
-  AdminGeneratedActivation,
   AdminLoginResult,
   AdminMessageItem,
   AdminTransactionDetail,
@@ -78,44 +76,6 @@ export const adminService = {
   ) {
     return adminApiRequest(`/admin/customers/${id}/status`, {
       method: 'PATCH',
-      body: payload,
-    });
-  },
-
-  deactivateCustomer(id: string, payload: { reason?: string } = {}) {
-    return adminApiRequest(`/admin/customers/${id}/deactivate`, {
-      method: 'POST',
-      body: payload,
-    });
-  },
-
-  listActivations(params: {
-    search?: string;
-    status?: string;
-    page?: number;
-    limit?: number;
-  }): Promise<PaginatedResult<AdminActivationItem>> {
-    return adminApiRequest(`/admin/activations${toQueryString(params)}`);
-  },
-
-  generateActivation(
-    payload: {
-      userId?: string;
-      ttlHours?: number;
-    } = {},
-  ): Promise<AdminGeneratedActivation> {
-    return adminApiRequest('/admin/activations/generate', {
-      method: 'POST',
-      body: payload,
-    });
-  },
-
-  revokeActivation(
-    id: string,
-    payload: { reason?: string; revokeUser?: boolean },
-  ) {
-    return adminApiRequest(`/admin/activations/${id}/revoke`, {
-      method: 'POST',
       body: payload,
     });
   },

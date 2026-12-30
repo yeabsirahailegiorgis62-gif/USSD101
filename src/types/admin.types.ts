@@ -22,12 +22,6 @@ export interface PaginationMeta {
 export interface PaginatedResult<T> {
   items: T[];
   pagination: PaginationMeta;
-  summary?: {
-    available: number;
-    activated: number;
-    expired: number;
-    revoked: number;
-  };
 }
 
 export interface AdminDashboardData {
@@ -57,15 +51,6 @@ export interface AdminDashboardData {
     createdAt: string;
     sourceAccount: { accountNumber: string };
     senderUser?: { fullName?: string; phoneNumber?: string } | null;
-  }>;
-  recentActivations: Array<{
-    id: string;
-    status: string;
-    expiresAt: string;
-    activatedAt: string | null;
-    revokedAt: string | null;
-    createdAt: string;
-    user: { id: string; fullName: string; phoneNumber: string } | null;
   }>;
   recentMessages: Array<{
     id: string;
@@ -111,16 +96,6 @@ export interface AdminCustomerDetail {
     isActive: boolean;
     createdAt: string;
   }>;
-  activations: Array<{
-    id: string;
-    status: string;
-    expiresAt: string;
-    activatedAt: string | null;
-    revokedAt: string | null;
-    revokedReason: string | null;
-    installationId: string | null;
-    createdAt: string;
-  }>;
   transactions: Array<{
     id: string;
     referenceNumber: string;
@@ -146,35 +121,6 @@ export interface AdminCustomerDetail {
     isRead: boolean;
     createdAt: string;
   }>;
-}
-
-export interface AdminActivationItem {
-  id: string;
-  status: string;
-  expiresAt: string;
-  usedAt: string | null;
-  activatedAt: string | null;
-  revokedAt: string | null;
-  revokedReason: string | null;
-  installationId: string | null;
-  createdByAdminId: string | null;
-  createdAt: string;
-  userId: string | null;
-  user: {
-    id: string;
-    fullName: string;
-    phoneNumber: string;
-    activationStatus: string;
-  } | null;
-}
-
-export interface AdminGeneratedActivation {
-  id: string;
-  status: string;
-  expiresAt: string;
-  userId: string | null;
-  createdAt: string;
-  activationCode: string;
 }
 
 export interface AdminAccountItem {

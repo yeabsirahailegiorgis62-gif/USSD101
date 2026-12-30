@@ -2,10 +2,8 @@ import { useEffect, useState } from 'react';
 import { AndroidShell } from '@/components/AndroidShell';
 import { BottomNav } from '@/components/BottomNav';
 import { AccountInfoPlaceholderScreen } from '@/features/accounts/AccountInfoPlaceholderScreen';
-import { ActivationScreen } from '@/features/activation/ActivationScreen';
 import { AdminApp } from '@/features/admin/AdminApp';
-import { PinLoginScreen } from '@/features/authentication/PinLoginScreen';
-import { PinSetupScreen } from '@/features/authentication/PinSetupScreen';
+import { LoginScreen } from '@/features/authentication/LoginScreen';
 import { DialerScreen } from '@/features/dialer/DialerScreen';
 import { MessagesScreen } from '@/features/messages/MessagesScreen';
 import { SettingsPlaceholderScreen } from '@/features/settings/SettingsPlaceholderScreen';
@@ -25,16 +23,8 @@ function AppRouter() {
     );
   }
 
-  if (route === 'ACTIVATION') {
-    return <ActivationScreen />;
-  }
-
-  if (route === 'PIN_SETUP') {
-    return <PinSetupScreen />;
-  }
-
-  if (route === 'PIN_AUTH') {
-    return <PinLoginScreen />;
+  if (route === 'LOGIN') {
+    return <LoginScreen />;
   }
 
   if (overlay === 'settings') {

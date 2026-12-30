@@ -3,7 +3,6 @@ import { AdminAuthProvider, useAdminAuth } from './AdminAuthContext';
 import { AdminLayout, type AdminSection } from './AdminLayout';
 import { AdminLoginPage } from './AdminLoginPage';
 import { AccountsPage } from './pages/AccountsPage';
-import { ActivationsPage } from './pages/ActivationsPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { MessagesPage } from './pages/MessagesPage';
@@ -12,7 +11,6 @@ import { TransactionsPage } from './pages/TransactionsPage';
 
 function resolveSectionFromPath(pathname: string): AdminSection {
   if (pathname.startsWith('/admin/customers')) return 'customers';
-  if (pathname.startsWith('/admin/activations')) return 'activations';
   if (pathname.startsWith('/admin/accounts')) return 'accounts';
   if (pathname.startsWith('/admin/transactions')) return 'transactions';
   if (pathname.startsWith('/admin/messages')) return 'messages';
@@ -57,7 +55,6 @@ function AdminRouter() {
     <AdminLayout activeSection={section} onNavigate={navigate}>
       {section === 'overview' && <OverviewPage />}
       {section === 'customers' && <CustomersPage />}
-      {section === 'activations' && <ActivationsPage />}
       {section === 'accounts' && <AccountsPage />}
       {section === 'transactions' && <TransactionsPage />}
       {section === 'messages' && <MessagesPage />}

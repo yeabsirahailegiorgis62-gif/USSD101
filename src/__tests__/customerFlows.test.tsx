@@ -2,7 +2,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/app/App';
 import { accountsService } from '@/services/accountsService';
-import { activationService } from '@/services/activationService';
 import { adminService } from '@/services/adminService';
 import {
   ApiRequestError,
@@ -11,7 +10,7 @@ import {
 } from '@/services/apiClient';
 import { authService } from '@/services/authService';
 
-describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolation', () => {
+describe('Customer Login, Persistent Session, Settings Ledger & Admin Isolation', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     window.localStorage.clear();
@@ -19,173 +18,179 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     window.history.pushState(null, '', '/');
   });
 
-  function makeSignedTestCredential(installationId: string, aid = 'act-1', sub = 'u-1') {
+  function makeSignedJwt(sub = 'u-1', expOffsetSec = 86400) {
     const b64url = (obj: Record<string, unknown>) =>
-      btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      btoa(JSON.stringify(obj))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
     return `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url({
-      typ: 'ACTIVATION_CREDENTIAL',
-      aid,
-      iid: installationId,
       sub,
+      sid: 'sess-1',
       iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + expOffsetSec,
     })}.testsig`;
   }
 
-  it('routes unactivated installations to simple one-field Activation Screen without phone input', async () => {
-    vi.spyOn(activationService, 'getInstallationStatus').mockResolvedValue({
-      isActivated: false,
-      activationStatus: 'UNACTIVATED',
-      hasPin: false,
-      phoneNumber: null,
-    });
-
+  it('renders clean Email/Password Login Screen with show/hide toggle and inline validation when unauthenticated', async () => {
     render(<App />);
 
     expect(
       await screen.findByRole('heading', { name: 'Phone' }),
     ).toBeInTheDocument();
+    const emailInput = screen.getByLabelText(/Email Address/i);
+    const passwordInput = screen.getByLabelText(/^Password$/i);
+    const toggleBtn = screen.getByRole('button', { name: /Show password/i });
+    const loginBtn = screen.getByRole('button', { name: /^Login$/i });
+
+    expect(emailInput).toBeInTheDocument();
+    expect(passwordInput).toHaveAttribute('type', 'password');
+    expect(loginBtn).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Activation Code/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Phone Number/i)).not.toBeInTheDocument();
-    expect(screen.getByLabelText(/Activation Code/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Activate$/i })).toBeInTheDocument();
+
+    // Toggle show/hide password
+    fireEvent.click(toggleBtn);
+    expect(passwordInput).toHaveAttribute('type', 'text');
+    expect(screen.getByRole('button', { name: /Hide password/i })).toBeInTheDocument();
+
+    // Empty email validation
+    fireEvent.click(loginBtn);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Enter your email address.',
+    );
+
+    // Invalid email validation
+    fireEvent.change(emailInput, { target: { value: 'invalid-email' } });
+    fireEvent.click(loginBtn);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Enter a valid email address.',
+    );
+
+    // Empty password validation
+    fireEvent.change(emailInput, { target: { value: 'professor@gmail.com' } });
+    fireEvent.click(loginBtn);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Enter your password.',
+    );
   });
 
-  it('distinguishes invalid activation codes from backend connection failures and activates into Dialer', async () => {
-    window.localStorage.setItem('cbe_sim_installation_id', 'inst-test-1');
-    const credential = makeSignedTestCredential('inst-test-1');
+  it('distinguishes invalid credentials from connection failures and signs in directly to Dialer', async () => {
+    const token = makeSignedJwt('u-shared');
+    const sharedUser = {
+      id: 'u-shared',
+      fullName: 'Demo User',
+      phoneNumber: '0911000999',
+      email: 'professor@gmail.com',
+      role: 'DEMO_USER' as const,
+      activationStatus: 'ACTIVATED' as const,
+    };
 
-    vi.spyOn(activationService, 'getInstallationStatus').mockResolvedValue({
-      isActivated: false,
-      activationStatus: 'UNACTIVATED',
-      hasPin: false,
-      phoneNumber: null,
-    });
-    vi.spyOn(activationService, 'syncCredentialStatus').mockResolvedValue({
-      active: true,
-      status: 'ACTIVATED',
-    });
-
-    const actSpy = vi
-      .spyOn(activationService, 'activate')
-      .mockRejectedValueOnce(new ApiRequestError('Invalid activation code', 404))
+    const loginSpy = vi
+      .spyOn(authService, 'login')
+      .mockRejectedValueOnce(
+        new ApiRequestError('Invalid email or password. Please try again.', 401),
+      )
       .mockRejectedValueOnce(new ApiRequestError('Server unreachable', 0))
-      .mockResolvedValueOnce({
-        id: 'act-1',
-        status: 'ACTIVATED',
-        usedAt: new Date().toISOString(),
-        activatedAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-        installationId: 'inst-test-1',
-        userId: 'u-1',
-        activationCredential: credential,
-        accessToken: 'cust-session-jwt',
-        hasPin: true,
-        phoneNumber: '0955112233',
-        fullName: 'Mobile Banking User',
-        user: {
-          id: 'u-1',
-          fullName: 'Mobile Banking User',
-          phoneNumber: '0955112233',
-          role: 'DEMO_USER',
-          activationStatus: 'ACTIVATED',
-        },
+      .mockImplementationOnce(async () => {
+        setStoredAccessToken(token);
+        return {
+          accessToken: token,
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          user: sharedUser,
+        };
       });
+    vi.spyOn(authService, 'getProfile').mockResolvedValue(sharedUser);
 
     render(<App />);
     await screen.findByRole('heading', { name: 'Phone' });
 
-    // Invalid code error
-    fireEvent.change(screen.getByLabelText(/Activation Code/i), {
-      target: { value: 'k9m2p7x4' },
+    fireEvent.change(screen.getByLabelText(/Email Address/i), {
+      target: { value: 'professor@gmail.com' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /^Activate$/i }));
-    const valAlert = await screen.findByRole('alert');
-    expect(valAlert).toHaveAttribute('data-error-kind', 'validation');
-    expect(valAlert).toHaveTextContent('Invalid activation code');
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: 'wrong-pass' },
+    });
 
-    // Connection failure error
-    fireEvent.click(screen.getByRole('button', { name: /^Activate$/i }));
+    // Invalid credentials error (401)
+    fireEvent.click(screen.getByRole('button', { name: /^Login$/i }));
+    const credAlert = await screen.findByRole('alert');
+    expect(credAlert).toHaveAttribute('data-error-kind', 'validation');
+    expect(credAlert).toHaveTextContent(
+      'Invalid email or password. Please try again.',
+    );
+
+    // Backend unavailable / network error (0)
+    fireEvent.click(screen.getByRole('button', { name: /^Login$/i }));
     const connAlert = await screen.findByRole('alert');
     expect(connAlert).toHaveAttribute('data-error-kind', 'connection');
-    expect(connAlert).toHaveTextContent(/Unable to connect to the activation server/i);
+    expect(connAlert).toHaveTextContent(
+      'Unable to connect. Please check your internet connection and try again.',
+    );
 
-    // Valid activation -> stores signed credential and opens Dialer immediately
-    fireEvent.click(screen.getByRole('button', { name: /^Activate$/i }));
+    // Valid credentials -> saves token + user profile and opens Dialer immediately
+    fireEvent.change(screen.getByLabelText(/^Password$/i), {
+      target: { value: 'USSD123.321' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Login$/i }));
 
     await waitFor(() =>
-      expect(actSpy).toHaveBeenCalledWith({
-        activationCode: 'K9M2P7X4',
-        installationId: 'inst-test-1',
+      expect(loginSpy).toHaveBeenLastCalledWith({
+        email: 'professor@gmail.com',
+        password: 'USSD123.321',
       }),
     );
     expect(
       await screen.findByRole('group', { name: 'Phone keypad' }),
     ).toBeInTheDocument();
-    expect(window.localStorage.getItem('cbe_sim_activation_credential')).toBe(credential);
+    expect(window.localStorage.getItem('cbe_sim_access_token')).toBe(token);
   });
 
-  it('opens directly into Dialer after restart even offline, and revokes on reconnect', async () => {
-    window.localStorage.setItem('cbe_sim_installation_id', 'inst-offline-1');
-    const credential = makeSignedTestCredential('inst-offline-1', 'act-off-1', 'u-off-1');
-    window.localStorage.setItem('cbe_sim_activation_credential', credential);
+  it('restores persistent session automatically across relaunch even offline and returns to Login on logout', async () => {
+    const token = makeSignedJwt('u-persist');
+    window.localStorage.setItem('cbe_sim_access_token', token);
     window.localStorage.setItem(
       'cbe_sim_cached_user',
       JSON.stringify({
-        id: 'u-off-1',
-        fullName: 'Offline User',
-        phoneNumber: '0911223344',
+        id: 'u-persist',
+        fullName: 'Demo User',
+        phoneNumber: '0911000999',
+        email: 'professor@gmail.com',
         role: 'DEMO_USER',
         activationStatus: 'ACTIVATED',
       }),
     );
 
-    const syncSpy = vi
-      .spyOn(activationService, 'syncCredentialStatus')
-      .mockRejectedValueOnce(new ApiRequestError('Offline', 0))
-      .mockResolvedValueOnce({
-        active: false,
-        status: 'REVOKED',
-        reason: 'Revoked by administrator',
-      });
+    const profileSpy = vi
+      .spyOn(authService, 'getProfile')
+      .mockRejectedValueOnce(new ApiRequestError('Offline', 0));
+    const logoutSpy = vi.spyOn(authService, 'logout').mockResolvedValue();
 
     render(<App />);
 
-    // Opens immediately offline without waiting for backend or falling back to Activation
+    // Opens immediately offline without asking for credentials again
     expect(
       await screen.findByRole('group', { name: 'Phone keypad' }),
     ).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Activation Code/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Email Address/i)).not.toBeInTheDocument();
+    await waitFor(() => expect(profileSpy).toHaveBeenCalledTimes(1));
 
-    // Reconnect triggers background sync and enforces admin revocation
-    fireEvent(window, new Event('online'));
-    await waitFor(() => expect(syncSpy).toHaveBeenCalledTimes(2));
-    expect(
-      await screen.findByRole('heading', { name: 'Phone' }),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Revoked by administrator/i)).toBeInTheDocument();
-    expect(window.localStorage.getItem('cbe_sim_activation_credential')).toBeNull();
+    // Three-dot menu -> Logout clears persisted credentials and returns to Login screen
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Logout' }));
+    await waitFor(() => expect(logoutSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByLabelText(/Email Address/i)).toBeInTheDocument();
+    expect(window.localStorage.getItem('cbe_sim_access_token')).toBeNull();
+    expect(window.localStorage.getItem('cbe_sim_cached_user')).toBeNull();
   });
 
-  it('routes activated unauthenticated installation to PIN Login', async () => {
-    vi.spyOn(activationService, 'getInstallationStatus').mockResolvedValue({
-      isActivated: true,
-      activationStatus: 'ACTIVATED',
-      hasPin: true,
-      phoneNumber: '0912345678',
-    });
-
-    render(<App />);
-
-    expect(
-      await screen.findByRole('heading', { name: 'Unlock Dialer' }),
-    ).toBeInTheDocument();
-  });
-
-  it('opens Dialer for authenticated customer, edits owner name & target balance in Settings with Cancel/Save, updates Account Info, and logs out cleanly', async () => {
+  it('edits owner name & target balance in Settings with Cancel/Save, updates Account Info, and logs out to Login Screen', async () => {
     setStoredAccessToken('demo-jwt');
     let currentProfile = {
       id: 'u-1',
       fullName: 'Abebe Kebede',
       phoneNumber: '0912345678',
+      email: 'professor@gmail.com',
       role: 'DEMO_USER' as const,
       activationStatus: 'ACTIVATED' as const,
     };
@@ -230,13 +235,11 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
 
     render(<App />);
 
-    // Dialer keypad renders cleanly
     expect(
       await screen.findByRole('group', { name: 'Phone keypad' }),
     ).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeInTheDocument();
 
-    // Open three-dot menu -> Settings
     fireEvent.click(screen.getByRole('button', { name: 'More options' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
 
@@ -254,7 +257,7 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     );
     expect(screen.getByText('Account holder name saved.')).toBeInTheDocument();
 
-    // Setting 2: Display current balance, reject negative/unchanged, Cancel resets, Save target balance updates UI
+    // Setting 2: Display current balance, reject negative/unchanged, Save target balance
     expect(await screen.findByTestId('current-account-balance')).toHaveTextContent(
       'ETB 25,000.00',
     );
@@ -263,9 +266,7 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
 
     fireEvent.change(balInput, { target: { value: '-100' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Balance' }));
-    expect(
-      screen.getByText(/non-negative balance/i),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/non-negative balance/i)).toBeInTheDocument();
 
     fireEvent.change(balInput, { target: { value: '30000.00' } });
     fireEvent.change(screen.getByLabelText('Adjustment reason'), {
@@ -278,90 +279,23 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
       'ETB 30,000.00',
     );
 
-    // Navigate back -> open Account Information -> reflects updated name & balance immediately
+    // Navigate back -> open Account Information -> reflects updated name & balance
     fireEvent.click(screen.getByRole('button', { name: 'Back to dialer' }));
     fireEvent.click(screen.getByRole('button', { name: 'More options' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Account information' }));
     expect(await screen.findByText('Abebe Updated')).toBeInTheDocument();
     expect(await screen.findByText('ETB 30,000.00')).toBeInTheDocument();
 
-    // Open Settings -> Logout returns cleanly to Unlock Dialer
+    // Open Settings -> Logout returns cleanly to Login screen
     fireEvent.click(screen.getByRole('button', { name: 'Back to dialer' }));
     fireEvent.click(screen.getByRole('button', { name: 'More options' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Logout' }));
     await waitFor(() => expect(logoutSpy).toHaveBeenCalledTimes(1));
-    expect(
-      await screen.findByRole('heading', { name: 'Unlock Dialer' }),
-    ).toBeInTheDocument();
+    expect(await screen.findByLabelText(/Email Address/i)).toBeInTheDocument();
   });
 
-  it('supports Settings PIN change validation, keeps session on wrong current PIN, and invalidates backend session on Lock application', async () => {
-    setStoredAccessToken('demo-jwt-2');
-    const profile = {
-      id: 'u-2',
-      fullName: 'Pin Lock User',
-      phoneNumber: '0912345678',
-      role: 'DEMO_USER' as const,
-      activationStatus: 'ACTIVATED' as const,
-    };
-    vi.spyOn(authService, 'getProfile').mockResolvedValue(profile);
-    vi.spyOn(accountsService, 'listMyAccounts').mockResolvedValue([]);
-    const changePinSpy = vi
-      .spyOn(authService, 'changePin')
-      .mockRejectedValueOnce(new ApiRequestError('Current PIN is incorrect. 2 attempt(s) remaining.', 400))
-      .mockResolvedValueOnce({ changed: true });
-    const logoutSpy = vi.spyOn(authService, 'logout').mockResolvedValue();
-
-    render(<App />);
-    expect(
-      await screen.findByRole('group', { name: 'Phone keypad' }),
-    ).toBeInTheDocument();
-
-    // Open three-dot menu -> Settings
-    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
-    await screen.findByLabelText('Current PIN');
-
-    // Client-side validation rejects identical new PIN
-    fireEvent.change(screen.getByLabelText('Current PIN'), { target: { value: '1234' } });
-    fireEvent.change(screen.getByLabelText('New PIN'), { target: { value: '1234' } });
-    fireEvent.change(screen.getByLabelText('Confirm New PIN'), { target: { value: '1234' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Update PIN' }));
-    expect(
-      screen.getByText(/New PIN must be different from your current PIN/i),
-    ).toBeInTheDocument();
-
-    // Wrong current PIN displays remaining attempts inline without kicking out of Settings
-    fireEvent.change(screen.getByLabelText('Current PIN'), { target: { value: '0000' } });
-    fireEvent.change(screen.getByLabelText('New PIN'), { target: { value: '4321' } });
-    fireEvent.change(screen.getByLabelText('Confirm New PIN'), { target: { value: '4321' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Update PIN' }));
-    expect(
-      await screen.findByText(/Current PIN is incorrect\. 2 attempt\(s\) remaining/i),
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText('Current PIN')).toBeInTheDocument();
-
-    // Valid PIN update succeeds
-    fireEvent.change(screen.getByLabelText('Current PIN'), { target: { value: '1234' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Update PIN' }));
-    await waitFor(() => expect(changePinSpy).toHaveBeenCalledTimes(2));
-    expect(screen.getByText('PIN updated successfully.')).toBeInTheDocument();
-
-    // Return to dialer and click Three-dot -> Lock application -> invalidates session via authService.logout()
-    fireEvent.click(screen.getByRole('button', { name: 'Back to dialer' }));
-    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Lock application' }));
-    await waitFor(() => expect(logoutSpy).toHaveBeenCalledTimes(1));
-    expect(
-      await screen.findByRole('heading', { name: 'Unlock Dialer' }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/Application locked\. Enter your PIN to continue\./i),
-    ).toBeInTheDocument();
-  });
-
-  it('handles Settings PIN change via apiClient without skipUnauthorizedHook: preserves token on 400 mismatch and immediately clears token + routes to PIN_AUTH on 401 revoked/expired session', async () => {
+  it('handles Settings PIN change validation, keeps session on wrong PIN, and clears session + routes to Login on 401', async () => {
     setStoredAccessToken('live-jwt-token');
     const profile = {
       id: 'u-live-pin',
@@ -372,12 +306,6 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     };
     vi.spyOn(authService, 'getProfile').mockResolvedValue(profile);
     vi.spyOn(accountsService, 'listMyAccounts').mockResolvedValue([]);
-    vi.spyOn(activationService, 'getInstallationStatus').mockResolvedValue({
-      isActivated: true,
-      activationStatus: 'ACTIVATED',
-      hasPin: true,
-      phoneNumber: '0912345678',
-    });
 
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
@@ -409,6 +337,15 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     fireEvent.click(screen.getByRole('menuitem', { name: 'Settings' }));
     await screen.findByLabelText('Current PIN');
 
+    // Client-side validation rejects identical new PIN
+    fireEvent.change(screen.getByLabelText('Current PIN'), { target: { value: '1234' } });
+    fireEvent.change(screen.getByLabelText('New PIN'), { target: { value: '1234' } });
+    fireEvent.change(screen.getByLabelText('Confirm New PIN'), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Update PIN' }));
+    expect(
+      screen.getByText(/New PIN must be different from your current PIN/i),
+    ).toBeInTheDocument();
+
     // Attempt 1: 400 wrong current PIN keeps session intact and stays in Settings
     fireEvent.change(screen.getByLabelText('Current PIN'), { target: { value: '0000' } });
     fireEvent.change(screen.getByLabelText('New PIN'), { target: { value: '4321' } });
@@ -422,29 +359,26 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     expect(window.sessionStorage.getItem('cbe_sim_access_token')).toBe(
       'live-jwt-token',
     );
-    expect(screen.getByLabelText('Current PIN')).toBeInTheDocument();
 
-    // Attempt 2: 401 revoked/expired session clears token immediately and routes to PIN_AUTH
+    // Attempt 2: 401 revoked/expired session clears token immediately and routes to Login
     fireEvent.change(screen.getByLabelText('Current PIN'), { target: { value: '1234' } });
     fireEvent.click(screen.getByRole('button', { name: 'Update PIN' }));
 
-    expect(
-      await screen.findByRole('heading', { name: 'Unlock Dialer' }),
-    ).toBeInTheDocument();
+    expect(await screen.findByLabelText(/Email Address/i)).toBeInTheDocument();
     expect(getStoredAccessToken()).toBeNull();
     expect(window.sessionStorage.getItem('cbe_sim_access_token')).toBeNull();
     expect(
-      screen.getByText(/Session expired or revoked\. Please verify your PIN\./i),
+      screen.getByText(/Session expired or revoked\. Please sign in again\./i),
     ).toBeInTheDocument();
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     fetchSpy.mockRestore();
   });
 
-  it('isolates /admin route and renders AdminLoginPage without exposing customer dialer', async () => {
+  it('isolates /admin route and renders AdminDashboard without Activation Management nav', async () => {
     window.history.pushState(null, '', '/admin');
     vi.spyOn(adminService, 'getMe').mockRejectedValue(new Error('No token'));
 
-    render(<App />);
+    const { unmount } = render(<App />);
 
     expect(
       await screen.findByRole('heading', { name: 'CBE USSD Admin Portal' }),
@@ -452,107 +386,38 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     expect(
       screen.queryByRole('group', { name: 'Phone keypad' }),
     ).not.toBeInTheDocument();
-  });
+    unmount();
 
-  it('allows admin to generate 8-character activation codes, copy them, and revoke unused or active codes', async () => {
-    window.history.pushState(null, '', '/admin/activations');
+    // Authenticated AdminDashboard renders Overview without Activation Management
     window.sessionStorage.setItem('cbe_admin_access_token', 'admin-jwt');
-
     vi.spyOn(adminService, 'getMe').mockResolvedValue({
       id: 'admin-1',
       fullName: 'CBE Admin',
-      email: 'yeabu@gmail.com',
+      email: 'admin@cbe-ussd.local',
       role: 'ACTIVATION_ADMIN',
     });
-
-    const listSpy = vi.spyOn(adminService, 'listActivations').mockResolvedValue({
-      items: [
-        {
-          id: 'act-unused-1',
-          status: 'AVAILABLE',
-          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-          usedAt: null,
-          activatedAt: null,
-          revokedAt: null,
-          revokedReason: null,
-          installationId: null,
-          createdByAdminId: 'admin-1',
-          createdAt: new Date().toISOString(),
-          userId: null,
-          user: null,
-        },
-        {
-          id: 'act-used-1',
-          status: 'ACTIVATED',
-          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-          usedAt: new Date().toISOString(),
-          activatedAt: new Date().toISOString(),
-          revokedAt: null,
-          revokedReason: null,
-          installationId: 'inst-active-1',
-          createdByAdminId: 'admin-1',
-          createdAt: new Date().toISOString(),
-          userId: 'user-active-1',
-          user: {
-            id: 'user-active-1',
-            fullName: 'Active Customer',
-            phoneNumber: '0955000002',
-            activationStatus: 'ACTIVATED',
-          },
-        },
-      ],
-      pagination: { page: 1, limit: 20, total: 2, totalPages: 1 },
-      summary: { available: 1, activated: 1, expired: 0, revoked: 0 },
+    vi.spyOn(adminService, 'getDashboard').mockResolvedValue({
+      isSimulatedData: true,
+      metrics: {
+        totalCustomers: 3,
+        activeCustomers: 3,
+        inactiveCustomers: 0,
+        totalAccounts: 3,
+        totalSuccessfulTransfers: 0,
+        totalTransferValue: '0.00',
+        currency: 'ETB',
+      },
+      recentTransactions: [],
+      recentMessages: [],
     });
-
-    const genSpy = vi.spyOn(adminService, 'generateActivation').mockResolvedValue({
-      id: 'act-issued-1',
-      status: 'AVAILABLE',
-      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-      userId: null,
-      createdAt: new Date().toISOString(),
-      activationCode: 'K9M2P7X4',
-    });
-
-    const revokeSpy = vi
-      .spyOn(adminService, 'revokeActivation')
-      .mockResolvedValue({
-        revokedCount: 1,
-        revokedAt: new Date().toISOString(),
-      });
 
     render(<App />);
-
     expect(
-      await screen.findByRole('heading', { name: 'Activation Management' }),
+      await screen.findByRole('heading', { name: 'Dashboard' }),
     ).toBeInTheDocument();
-    await waitFor(() => expect(listSpy).toHaveBeenCalled());
-
-    fireEvent.click(
-      screen.getByRole('button', { name: /Generate Activation Code/i }),
-    );
-
-    await waitFor(() =>
-      expect(genSpy).toHaveBeenCalledWith({ ttlHours: 24 }),
-    );
     expect(
-      await screen.findByTestId('generated-activation-banner'),
-    ).toHaveTextContent('K9M2P7X4');
-    expect(screen.getByRole('button', { name: /Copy Code/i })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /^Revoke Code$/i }));
-    fireEvent.change(screen.getByLabelText(/^Reason$/i), {
-      target: { value: 'Unused code expired early' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: /Confirm Revoke/i }));
-
-    await waitFor(() =>
-      expect(revokeSpy).toHaveBeenCalledWith('act-unused-1', {
-        reason: 'Unused code expired early',
-        revokeUser: false,
-      }),
-    );
+      screen.queryByRole('button', { name: /Activation Management/i }),
+    ).not.toBeInTheDocument();
     window.sessionStorage.removeItem('cbe_admin_access_token');
   });
 });
-

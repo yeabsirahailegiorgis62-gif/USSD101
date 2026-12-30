@@ -5,7 +5,6 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import appConfig from './config/app.config';
 import { DatabaseModule } from './database/database.module';
-import { ActivationModule } from './modules/activation/activation.module';
 import { UsersModule } from './modules/users/users.module';
 import { AuthenticationModule } from './modules/authentication/authentication.module';
 import { AccountsModule } from './modules/accounts/accounts.module';
@@ -28,7 +27,6 @@ import { AdminModule } from './modules/admin/admin.module';
       },
     ]),
     DatabaseModule,
-    ActivationModule,
     UsersModule,
     AuthenticationModule,
     AccountsModule,

@@ -4,7 +4,6 @@ import { useAdminAuth } from './AdminAuthContext';
 export type AdminSection =
   | 'overview'
   | 'customers'
-  | 'activations'
   | 'accounts'
   | 'transactions'
   | 'messages'
@@ -13,7 +12,6 @@ export type AdminSection =
 const NAV_ITEMS: Array<{ id: AdminSection; label: string; path: string }> = [
   { id: 'overview', label: 'Dashboard', path: '/admin' },
   { id: 'customers', label: 'Customers', path: '/admin/customers' },
-  { id: 'activations', label: 'Activation Management', path: '/admin/activations' },
   { id: 'accounts', label: 'Accounts & Ledger', path: '/admin/accounts' },
   { id: 'transactions', label: 'Transactions', path: '/admin/transactions' },
   { id: 'messages', label: 'Messages (SMS)', path: '/admin/messages' },

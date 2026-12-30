@@ -14,18 +14,18 @@ import {
 import { okResponse } from '../../common/dto/api-response.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AuthenticationService } from './authentication.service';
-import { ChangePinDto, SetupPinDto, VerifyPinDto } from './dto/auth.dto';
+import { ChangePinDto, EmailLoginDto, VerifyPinDto } from './dto/auth.dto';
 
 @Controller('auth')
 export class AuthenticationController {
   constructor(private readonly authService: AuthenticationService) {}
 
-  @Post('pin/setup')
+  @Post('login')
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
-  async setupPin(@Body() dto: SetupPinDto) {
-    const result = await this.authService.setupPin(dto);
-    return okResponse('PIN configured successfully', result);
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async login(@Body() dto: EmailLoginDto) {
+    const result = await this.authService.login(dto);
+    return okResponse('Authentication successful', result);
   }
 
   @Post('pin/verify')

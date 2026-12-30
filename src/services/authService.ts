@@ -1,26 +1,21 @@
-import type { PinVerifyResult, UserProfile } from '@/types/api.types';
+import type { AuthSessionResult, UserProfile } from '@/types/api.types';
 import { apiRequest, setStoredAccessToken } from './apiClient';
 
 export const authService = {
-  setupPin(params: {
-    phoneNumber: string;
-    pin: string;
-    pinSetupToken: string;
-  }): Promise<UserProfile> {
-    return apiRequest<UserProfile>('/auth/pin/setup', {
+  async login(params: {
+    email: string;
+    password: string;
+  }): Promise<AuthSessionResult> {
+    const result = await apiRequest<AuthSessionResult>('/auth/login', {
       method: 'POST',
-      body: params,
-    });
-  },
-
-  async verifyPin(params: {
-    phoneNumber?: string;
-    email?: string;
-    pin: string;
-  }): Promise<PinVerifyResult> {
-    const result = await apiRequest<PinVerifyResult>('/auth/pin/verify', {
-      method: 'POST',
-      body: params,
+      authenticated: false,
+      timeoutMs: 65_000,
+      timeoutMessage:
+        'Unable to connect. Please check your internet connection and try again.',
+      body: {
+        email: params.email.trim().toLowerCase(),
+        password: params.password,
+      },
     });
     setStoredAccessToken(result.accessToken);
     return result;

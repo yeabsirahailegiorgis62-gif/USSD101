@@ -31,9 +31,7 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
   let testTxId: string;
   let adminToken: string;
   let custToken: string;
-  let generatedActivationId: string;
   const createdCustomerIds: string[] = [];
-  const extraActivationIds: string[] = [];
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -72,18 +70,6 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
         })
       : [];
     const leftoverAccountIds = leftoverAccounts.map((a) => a.id);
-    const leftoverActivations = leftoverIds.length
-      ? await prisma.activation.findMany({
-          where: {
-            OR: [
-              { userId: { in: leftoverIds } },
-              { createdByAdminId: { in: leftoverIds } },
-            ],
-          },
-          select: { id: true },
-        })
-      : [];
-    const leftoverActivationIds = leftoverActivations.map((a) => a.id);
 
     await prisma.adminAuditLog.deleteMany({
       where: {
@@ -97,9 +83,6 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
             : []),
           ...(leftoverAccountIds.length > 0
             ? [{ targetId: { in: leftoverAccountIds } }]
-            : []),
-          ...(leftoverActivationIds.length > 0
-            ? [{ targetId: { in: leftoverActivationIds } }]
             : []),
         ],
       },
@@ -120,14 +103,6 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       });
       await prisma.transaction.deleteMany({
         where: { sourceAccount: { userId: { in: leftoverIds } } },
-      });
-      await prisma.activation.deleteMany({
-        where: {
-          OR: [
-            { userId: { in: leftoverIds } },
-            { createdByAdminId: { in: leftoverIds } },
-          ],
-        },
       });
       await prisma.user.deleteMany({ where: { id: { in: leftoverIds } } });
     }
@@ -221,9 +196,7 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       adminId,
       custId,
       custAccountId,
-      generatedActivationId,
       ...createdCustomerIds,
-      ...extraActivationIds,
     ].filter(Boolean) as string[];
     if (ids.length > 0 || targetIds.length > 0) {
       await prisma.adminAuditLog.deleteMany({
@@ -256,11 +229,6 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       await prisma.transaction.deleteMany({
         where: { sourceAccount: { userId: { in: ids } } },
       });
-      await prisma.activation.deleteMany({
-        where: {
-          OR: [{ userId: { in: ids } }, { createdByAdminId: { in: ids } }],
-        },
-      });
       await prisma.user.deleteMany({ where: { id: { in: ids } } });
     }
     if (app) {
@@ -275,7 +243,6 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
         '/api/admin/dashboard',
         '/api/admin/customers',
         '/api/admin/accounts',
-        '/api/admin/activations',
         '/api/admin/transactions',
         '/api/admin/messages',
         '/api/admin/audit-logs',
@@ -289,13 +256,7 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
           .expect(403);
       }
 
-      // Customer cannot generate activation code or adjust account
-      await request(app.getHttpServer())
-        .post('/api/admin/activations/generate')
-        .set('Authorization', `Bearer ${custToken}`)
-        .send({ ttlHours: 24 })
-        .expect(403);
-
+      // Customer cannot adjust account
       await request(app.getHttpServer())
         .post(`/api/admin/accounts/${custAccountId}/adjust`)
         .set('Authorization', `Bearer ${custToken}`)
@@ -368,65 +329,22 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       expect(detail.body.data.accounts[0].accountNumber).toBe('1000666000001');
     });
 
-    it('generates and revokes 8-character activation codes via admin routes without exposing hashes', async () => {
-      const beforeGenMs = Date.now();
-      const gen = await request(app.getHttpServer())
+    it('returns 404 for obsolete activation management endpoints on admin console', async () => {
+      await request(app.getHttpServer())
+        .get('/api/admin/activations')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(404);
+
+      await request(app.getHttpServer())
         .post('/api/admin/activations/generate')
         .set('Authorization', `Bearer ${adminToken}`)
         .send({ ttlHours: 24 })
-        .expect(201);
-
-      generatedActivationId = gen.body.data.id;
-      expect(gen.body.data.activationCode).toMatch(/^[A-Z0-9]{8}$/);
-      const expiresDiffHours =
-        (new Date(gen.body.data.expiresAt).getTime() - beforeGenMs) /
-        (60 * 60 * 1000);
-      expect(expiresDiffHours).toBeGreaterThan(23.5);
-      expect(expiresDiffHours).toBeLessThan(24.5);
-
-      const list = await request(app.getHttpServer())
-        .get('/api/admin/activations')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      expect(JSON.stringify(list.body)).not.toContain('activationCodeHash');
-      expect(JSON.stringify(list.body)).not.toContain(gen.body.data.activationCode);
+        .expect(404);
 
       await request(app.getHttpServer())
-        .post(`/api/admin/activations/${generatedActivationId}/revoke`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ reason: 'Audit test revocation', revokeUser: false })
-        .expect(200);
-
-      // Re-revoking an already revoked code is rejected cleanly (400)
-      await request(app.getHttpServer())
-        .post(`/api/admin/activations/${generatedActivationId}/revoke`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ reason: 'Duplicate revoke', revokeUser: false })
-        .expect(400);
-
-      // Stale expired AVAILABLE codes are automatically marked & filtered as EXPIRED
-      const expGen = await request(app.getHttpServer())
-        .post('/api/admin/activations/generate')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ ttlHours: 1 })
-        .expect(201);
-      const expActId = expGen.body.data.id as string;
-      extraActivationIds.push(expActId);
-      await prisma.activation.update({
-        where: { id: expActId },
-        data: { expiresAt: new Date(Date.now() - 60_000) },
-      });
-
-      const expList = await request(app.getHttpServer())
-        .get('/api/admin/activations?status=EXPIRED')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      expect(expList.body.data.summary.expired).toBeGreaterThanOrEqual(1);
-      expect(
-        expList.body.data.items.some((a: { id: string; status: string }) => a.id === expActId && a.status === 'EXPIRED'),
-      ).toBe(true);
-
-      await prisma.activation.delete({ where: { id: expActId } });
+        .post('/api/activation/activate')
+        .send({ activationCode: 'K9M2P7X4' })
+        .expect(404);
     });
 
     it('executes audited balance adjustment atomically with ledger, idempotency, and negative guard', async () => {
@@ -625,172 +543,6 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
       expect(msgList.body.data.items[0].sender).toBe('CBE');
     });
 
-    it('completes full one-time 8-char activation lifecycle, concurrency, credential sync, and revocation', async () => {
-      // Old activation request routes are removed
-      await request(app.getHttpServer()).get('/api/admin/access-requests').expect(404);
-      await request(app.getHttpServer())
-        .post('/api/activation/request')
-        .send({ activationCode: 'INVAL123' })
-        .expect(404);
-
-      // 1. Admin generates unique 8-character code without phone number
-      const genRes = await request(app.getHttpServer())
-        .post('/api/admin/activations/generate')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({})
-        .expect(201);
-      const activationId = genRes.body.data.id as string;
-      const issuedKey = genRes.body.data.activationCode as string;
-      extraActivationIds.push(activationId);
-      expect(issuedKey).toMatch(/^[A-Z0-9]{8}$/);
-
-      // 2. Invalid/malformed codes are rejected (404/400)
-      await request(app.getHttpServer())
-        .post('/api/activation/activate')
-        .send({
-          activationCode: 'WRNG1234',
-          installationId: 'app-inst-wrong',
-        })
-        .expect(404);
-
-      await request(app.getHttpServer())
-        .post('/api/activation/activate')
-        .send({
-          activationCode: 'BAD',
-          installationId: 'app-inst-wrong',
-        })
-        .expect(400);
-
-      // 3. Valid 8-char code activates app atomically and issues signed credential + session
-      const actRes = await request(app.getHttpServer())
-        .post('/api/activation/activate')
-        .send({
-          activationCode: issuedKey,
-          installationId: 'app-inst-1',
-        })
-        .expect(200);
-      expect(actRes.body.data.status).toBe('ACTIVATED');
-      expect(actRes.body.data.activationCredential).toBeDefined();
-      expect(actRes.body.data.accessToken).toBeDefined();
-      const activatedUserId = actRes.body.data.userId as string;
-      createdCustomerIds.push(activatedUserId);
-      const credential = actRes.body.data.activationCredential as string;
-      const newCustToken = actRes.body.data.accessToken as string;
-
-      // Provisioned user has active Saving Account ready
-      const accsRes = await request(app.getHttpServer())
-        .get('/api/accounts')
-        .set('Authorization', `Bearer ${newCustToken}`)
-        .expect(200);
-      expect(accsRes.body.data).toHaveLength(1);
-      expect(Number(accsRes.body.data[0].balance)).toBe(25000);
-
-      // 4. Used code cannot be reused (409)
-      await request(app.getHttpServer())
-        .post('/api/activation/activate')
-        .send({
-          activationCode: issuedKey,
-          installationId: 'app-inst-2',
-        })
-        .expect(409);
-
-      // 5. Credential sync reports active: true before revocation
-      const syncActive = await request(app.getHttpServer())
-        .post('/api/activation/credential-status')
-        .send({ activationCredential: credential, installationId: 'app-inst-1' })
-        .expect(200);
-      expect(syncActive.body.data.active).toBe(true);
-      expect(syncActive.body.data.status).toBe('ACTIVATED');
-
-      // 6. Concurrent activation race: only one succeeds, other gets 409
-      const raceGen = await request(app.getHttpServer())
-        .post('/api/admin/activations/generate')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ ttlHours: 1 })
-        .expect(201);
-      extraActivationIds.push(raceGen.body.data.id as string);
-      const raceCode = raceGen.body.data.activationCode as string;
-
-      const [r1, r2] = await Promise.all([
-        request(app.getHttpServer()).post('/api/activation/activate').send({
-          activationCode: raceCode,
-          installationId: 'race-inst-a',
-        }),
-        request(app.getHttpServer()).post('/api/activation/activate').send({
-          activationCode: raceCode,
-          installationId: 'race-inst-b',
-        }),
-      ]);
-      expect([r1.status, r2.status].sort()).toEqual([200, 409]);
-      const winner = r1.status === 200 ? r1 : r2;
-      createdCustomerIds.push(winner.body.data.userId as string);
-
-      // 7. Expired code is rejected (410) and marked EXPIRED
-      const expRes = await request(app.getHttpServer())
-        .post('/api/admin/activations/generate')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ ttlHours: 1 })
-        .expect(201);
-      extraActivationIds.push(expRes.body.data.id as string);
-      await prisma.activation.update({
-        where: { id: expRes.body.data.id },
-        data: { expiresAt: new Date(Date.now() - 60_000) },
-      });
-      await request(app.getHttpServer())
-        .post('/api/activation/activate')
-        .send({
-          activationCode: expRes.body.data.activationCode,
-          installationId: 'exp-inst-1',
-        })
-        .expect(410);
-
-      // 8. Unused revoked code is rejected (410)
-      const revUnusedRes = await request(app.getHttpServer())
-        .post('/api/admin/activations/generate')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ ttlHours: 1 })
-        .expect(201);
-      extraActivationIds.push(revUnusedRes.body.data.id as string);
-      await request(app.getHttpServer())
-        .post(`/api/admin/activations/${revUnusedRes.body.data.id}/revoke`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ reason: 'Revoke before use', revokeUser: false })
-        .expect(200);
-      await request(app.getHttpServer())
-        .post('/api/activation/activate')
-        .send({
-          activationCode: revUnusedRes.body.data.activationCode,
-          installationId: 'rev-inst-1',
-        })
-        .expect(410);
-
-      // 9. Admin revokes active activation -> credential sync returns active: false (REVOKED) & protected endpoints return 401
-      await request(app.getHttpServer())
-        .post(`/api/admin/activations/${activationId}/revoke`)
-        .set('Authorization', `Bearer ${adminToken}`)
-        .send({ reason: 'Revoked on admin dashboard', revokeUser: true })
-        .expect(200);
-
-      const syncRevoked = await request(app.getHttpServer())
-        .post('/api/activation/credential-status')
-        .send({ activationCredential: credential, installationId: 'app-inst-1' })
-        .expect(200);
-      expect(syncRevoked.body.data.active).toBe(false);
-      expect(syncRevoked.body.data.status).toBe('REVOKED');
-
-      await request(app.getHttpServer())
-        .get('/api/users/me')
-        .set('Authorization', `Bearer ${newCustToken}`)
-        .expect(401);
-
-      const auditLogs = await request(app.getHttpServer())
-        .get('/api/admin/audit-logs?actionType=ACTIVATION_REVOKED')
-        .set('Authorization', `Bearer ${adminToken}`)
-        .expect(200);
-      expect(auditLogs.body.data.items.length).toBeGreaterThan(0);
-      expect(JSON.stringify(auditLogs.body)).not.toContain(issuedKey);
-    });
-
     it('suspends customer (invalidating customer session) and records immutable audit logs', async () => {
       await request(app.getHttpServer())
         .patch(`/api/admin/customers/${custId}/status`)
@@ -814,8 +566,6 @@ describe('Phase 06 Secure Private Admin Dashboard (Integration)', () => {
         (l: { actionType: string }) => l.actionType,
       );
       expect(actionTypes).toContain('ADMIN_LOGIN');
-      expect(actionTypes).toContain('ACTIVATION_GENERATED');
-      expect(actionTypes).toContain('ACTIVATION_REVOKED');
       expect(actionTypes).toContain('ACCOUNT_ADJUSTMENT');
       expect(actionTypes).toContain('CUSTOMER_SUSPENDED');
       expect(JSON.stringify(logs.body)).not.toContain(adminPassword);

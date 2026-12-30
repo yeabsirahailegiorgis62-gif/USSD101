@@ -1,28 +1,16 @@
 # Authentication Flow
 
-## 1. PIN Security Model
+## 1. Shared App Login & Credential Storage
 
-- Fictional 4-digit PINs (`/^\d{4}$/`) are hashed with `bcryptjs` (`BCRYPT_SALT_ROUNDS`, default `10`).
-- Plaintext PINs are never persisted, returned, or logged.
-- `pinHash` is excluded from all API projections.
-- Rate limiting is enforced globally (`180 req/min`) and tightened on `/api/auth/pin/setup` (`5 req/min`), `/api/auth/pin/verify` (`10 req/min`), and `/api/auth/pin/change` (`10 req/min`).
+- **Endpoint:** `POST /api/auth/login` (`10 req/min` rate limit via `@Throttle`).
+- **Password Security:** Stored in PostgreSQL `users.passwordHash` using `bcryptjs` (`BCRYPT_SALT_ROUNDS`, default `10`), provisioned persistently via Prisma migration and `prisma db seed`. Plaintext passwords are never stored in frontend source code, never persisted on devices, and never exposed in API responses or logs.
+- **Persistent Device Session:** Successful authentication creates a PostgreSQL `Session` row (`expiresIn: '30d'`) and returns `{ accessToken, expiresAt, user }`. The mobile client saves only the token (`accessToken`) and cached user profile via Android `KeyStore` AES-GCM encrypted preferences (`SecureStoragePlugin`) / web `localStorage`.
+- **Automatic Restore & Logout:** Reopening the app restores the saved session offline immediately without forcing a login prompt. When online, `GET /api/users/me` confirms session/account validity; explicit `401`/`403` returns to Login, while network/cold-start unavailability keeps the local session intact. `Logout` (`POST /api/auth/logout`) revokes that device's session record in PostgreSQL, clears local device storage, and returns to the Login screen.
 
 ---
 
-## 2. Authentication & Lockout Sequence
+## 2. Internal USSD & Banking PIN Security Model
 
-1. **PIN Setup (`POST /api/auth/pin/setup`):**
-   - Requires `User.activationStatus === ACTIVATED` and `pinHash === null`.
-   - Hashes and stores the 4-digit PIN.
-2. **PIN Verification (`POST /api/auth/pin/verify`):**
-   - Checks `activationStatus === ACTIVATED` and `lockedUntil`.
-   - If `lockedUntil > now`, returns `429 Too Many Requests` with remaining seconds.
-   - Compares PIN with `bcrypt.compare`.
-   - **On failure:** Increments `failedPinAttempts`. At `PIN_MAX_FAILED_ATTEMPTS` (default `3`), sets `lockedUntil = now + PIN_LOCKOUT_MINUTES` (default `5` minutes) and returns `429 Too Many Requests`.
-   - **On success:** Resets `failedPinAttempts = 0` and `lockedUntil = null`, creates a `Session` row storing `sha256(token)`, and returns `{ accessToken, expiresAt, user }`.
-3. **PIN Change (`POST /api/auth/pin/change`):**
-   - JWT-protected (`10 req/min` throttle). Verifies `currentPin` using the same 3-attempt lockout counter (returning `400 Bad Request` on current-PIN mismatch so active caller sessions remain intact until `429` lockout, while revoked or expired caller JWTs return `401 Unauthorized` and immediately clear the stored token to re-authenticate).
-   - Rejects identical `newPin === currentPin`, updates `pinHash` inside a database transaction (`FOR UPDATE` user row lock), and atomically revokes all other active `Session` records for the customer while keeping the caller's verified current session active.
-4. **Logout & Lock Application (`POST /api/auth/logout`):**
-   - JWT-protected. Both `Logout` and the customer 3-dot menu `Lock application` action call `POST /api/auth/logout`, setting `Session.revokedAt = now()`, clearing client tokens/state, requiring PIN re-entry on next unlock, and preserving all simulated demo profile, account balance, and transaction records.
-
+- Fictional 4-digit banking PINs (`/^\d{4}$/`) for `*889#` USSD operations and `Settings -> Change PIN` are hashed with `bcryptjs`.
+- Rate limiting is enforced globally (`180 req/min`) and tightened on `/api/auth/login` (`10 req/min`), `/api/auth/pin/verify` (`10 req/min`), and `/api/auth/pin/change` (`10 req/min`).
+- **Banking PIN Change (`POST /api/auth/pin/change`):** JWT-protected (`10 req/min`). Verifies `currentPin` using the 3-attempt lockout counter, updates `pinHash` inside a database transaction (`FOR UPDATE`), and revokes other active sessions while preserving the caller's verified current session.

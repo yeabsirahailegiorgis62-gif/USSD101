@@ -4,19 +4,18 @@ import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AccountType, ActivationStatus, UserRole } from '@prisma/client';
+import * as bcrypt from 'bcryptjs';
 import { createHash } from 'node:crypto';
 import * as request from 'supertest';
 import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/filters/http-exception.filter';
-import { AdminAuthGuard } from './common/guards/admin-auth.guard';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import appConfig from './config/app.config';
 import { PrismaService } from './database/prisma.service';
-import { ActivationController } from './modules/activation/activation.controller';
-import { ActivationService } from './modules/activation/activation.service';
+import { AuthenticationController } from './modules/authentication/authentication.controller';
 import { AuthenticationService } from './modules/authentication/authentication.service';
 
-describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
+describe('Phase 2 Backend Security, Shared Auth & PIN Isolation (Integration)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let jwtService: JwtService;
@@ -27,9 +26,6 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
   let testUserBId: string;
   let testAccountAId: string;
   let testAccountBId: string;
-  let pinSetupTokenA: string;
-  const createdActivationIds: string[] = [];
-  const extraRaceUserIds: string[] = [];
   const testPhoneA = '0999000001';
   const testPhoneB = '0999000002';
 
@@ -68,13 +64,6 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
         })
       : [];
     const leftoverAccountIds = leftoverAccounts.map((a) => a.id);
-    const leftoverActivations = leftoverIds.length
-      ? await prisma.activation.findMany({
-          where: { userId: { in: leftoverIds } },
-          select: { id: true },
-        })
-      : [];
-    const leftoverActivationIds = leftoverActivations.map((a) => a.id);
     await prisma.adminAuditLog.deleteMany({
       where: {
         OR: [
@@ -87,9 +76,6 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
             : []),
           ...(leftoverAccountIds.length > 0
             ? [{ targetId: { in: leftoverAccountIds } }]
-            : []),
-          ...(leftoverActivationIds.length > 0
-            ? [{ targetId: { in: leftoverActivationIds } }]
             : []),
         ],
       },
@@ -109,12 +95,16 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
       });
     }
 
+    const pinHashA = await bcrypt.hash('4321', 10);
+    const pinHashB = await bcrypt.hash('1234', 10);
+
     const userA = await prisma.user.create({
       data: {
         fullName: 'Test Demo User A',
         phoneNumber: testPhoneA,
+        pinHash: pinHashA,
         role: UserRole.DEMO_USER,
-        activationStatus: ActivationStatus.PENDING,
+        activationStatus: ActivationStatus.ACTIVATED,
       },
     });
     testUserAId = userA.id;
@@ -123,6 +113,7 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
       data: {
         fullName: 'Test Demo User B',
         phoneNumber: testPhoneB,
+        pinHash: pinHashB,
         role: UserRole.DEMO_USER,
         activationStatus: ActivationStatus.ACTIVATED,
       },
@@ -153,16 +144,11 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
   });
 
   afterAll(async () => {
-    const userIds = [
-      testUserAId,
-      testUserBId,
-      ...extraRaceUserIds,
-    ].filter(Boolean);
+    const userIds = [testUserAId, testUserBId].filter(Boolean);
     const targetIds = [
       ...userIds,
       testAccountAId,
       testAccountBId,
-      ...createdActivationIds,
     ].filter(Boolean);
     await prisma.adminAuditLog.deleteMany({
       where: {
@@ -181,14 +167,6 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
     });
     await prisma.transaction.deleteMany({
       where: { sourceAccount: { userId: { in: userIds } } },
-    });
-    await prisma.activation.deleteMany({
-      where: {
-        OR: [
-          { userId: { in: userIds } },
-          { id: { in: createdActivationIds } },
-        ],
-      },
     });
     await prisma.user.deleteMany({
       where: { id: { in: userIds } },
@@ -218,218 +196,90 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
     });
   });
 
-  describe('Activation Lifecycle & Security', () => {
-    let validCode: string;
-
-    it('rejects activation code generation without or with invalid admin authorization', async () => {
+  describe('Permanent Shared Credential Login & Removal of Obsolete Activation Routes', () => {
+    it('removes legacy activation and pin/setup endpoints (404)', async () => {
       await request(app.getHttpServer())
-        .post('/api/activation/generate')
-        .send({ userId: testUserAId })
-        .expect(401);
-
-      await request(app.getHttpServer())
-        .post('/api/activation/generate')
-        .set('x-admin-key', 'wrong-admin-key')
-        .send({ userId: testUserAId })
-        .expect(401);
-    });
-
-    it('generates a single-use activation code as admin and verifies it', async () => {
-      const genRes = await request(app.getHttpServer())
-        .post('/api/activation/generate')
-        .set('x-admin-key', adminKey)
-        .send({ userId: testUserAId, ttlHours: 24 })
-        .expect(201);
-
-      expect(genRes.body.success).toBe(true);
-      expect(genRes.body.data.status).toBe('AVAILABLE');
-      expect(genRes.body.data.activationCode).toMatch(/^[A-Z0-9]{8}$/);
-      validCode = genRes.body.data.activationCode;
-      createdActivationIds.push(genRes.body.data.id as string);
-
-      const verifyRes = await request(app.getHttpServer())
-        .post('/api/activation/verify')
-        .send({ activationCode: validCode })
-        .expect(200);
-
-      expect(verifyRes.body.success).toBe(true);
-      expect(verifyRes.body.data.valid).toBe(true);
-    });
-
-    it('rejects an invalid activation code', async () => {
-      const res = await request(app.getHttpServer())
-        .post('/api/activation/verify')
-        .send({ activationCode: 'INVAL999' })
+        .post('/api/activation/activate')
+        .send({ activationCode: 'K9M2P7X4' })
         .expect(404);
 
-      expect(res.body.success).toBe(false);
-    });
-
-    it('activates user with valid code, issues credential + pinSetupToken, and rejects reuse', async () => {
-      const actRes = await request(app.getHttpServer())
-        .post('/api/activation/activate')
-        .send({
-          activationCode: validCode,
-          userId: testUserAId,
-          installationId: 'android-demo-device-1',
-        })
-        .expect(200);
-
-      expect(actRes.body.success).toBe(true);
-      expect(actRes.body.data.status).toBe('ACTIVATED');
-      expect(actRes.body.data.activationCredential).toBeDefined();
-      expect(actRes.body.data.pinSetupToken).toBeDefined();
-      pinSetupTokenA = actRes.body.data.pinSetupToken;
-
-      const syncRes = await request(app.getHttpServer())
-        .post('/api/activation/credential-status')
-        .send({
-          activationCredential: actRes.body.data.activationCredential,
-          installationId: 'android-demo-device-1',
-        })
-        .expect(200);
-      expect(syncRes.body.data.active).toBe(true);
-
-      const instRes = await request(app.getHttpServer())
-        .get('/api/activation/installation-status?installationId=android-demo-device-1')
-        .expect(200);
-      expect(instRes.body.data.isActivated).toBe(true);
-      expect(instRes.body.data.phoneNumber).toBe(testPhoneA);
-
-      await request(app.getHttpServer())
-        .post('/api/activation/activate')
-        .send({
-          activationCode: validCode,
-          userId: testUserAId,
-          installationId: 'android-demo-device-2',
-        })
-        .expect(409);
-
-      await request(app.getHttpServer())
-        .post('/api/activation/activate')
-        .send({
-          activationCode: validCode,
-          userId: testUserBId,
-          installationId: 'android-demo-device-2',
-        })
-        .expect(409);
-    });
-
-    it('prevents concurrent activation redemption from activating multiple installations', async () => {
-      const genRes = await request(app.getHttpServer())
-        .post('/api/activation/generate')
-        .set('x-admin-key', adminKey)
-        .send({ ttlHours: 1 })
-        .expect(201);
-
-      const raceId = genRes.body.data.id;
-      createdActivationIds.push(raceId as string);
-      const raceCode = genRes.body.data.activationCode;
-
-      const [res1, res2] = await Promise.all([
-        request(app.getHttpServer())
-          .post('/api/activation/activate')
-          .send({
-            activationCode: raceCode,
-            installationId: 'device-race-1',
-          }),
-        request(app.getHttpServer())
-          .post('/api/activation/activate')
-          .send({
-            activationCode: raceCode,
-            installationId: 'device-race-2',
-          }),
-      ]);
-
-      const statuses = [res1.status, res2.status].sort();
-      expect(statuses).toEqual([200, 409]);
-      const winner = res1.status === 200 ? res1 : res2;
-      if (winner.body.data.userId) {
-        extraRaceUserIds.push(winner.body.data.userId as string);
-      }
-
-      await prisma.activation.delete({ where: { id: raceId } });
-    });
-
-    it('rejects an expired activation code', async () => {
-      const genRes = await request(app.getHttpServer())
-        .post('/api/activation/generate')
-        .set('x-admin-key', adminKey)
-        .send({ ttlHours: 1 })
-        .expect(201);
-
-      const expiredId = genRes.body.data.id;
-      createdActivationIds.push(expiredId as string);
-      const expiredCode = genRes.body.data.activationCode;
-
-      await prisma.activation.update({
-        where: { id: expiredId },
-        data: { expiresAt: new Date(Date.now() - 60_000) },
-      });
-
       await request(app.getHttpServer())
         .post('/api/activation/verify')
-        .send({ activationCode: expiredCode })
-        .expect(410);
-
-      await prisma.activation.delete({ where: { id: expiredId } });
-    });
-
-    it('rejects a revoked activation code', async () => {
-      const genRes = await request(app.getHttpServer())
-        .post('/api/activation/generate')
-        .set('x-admin-key', adminKey)
-        .send({ ttlHours: 1 })
-        .expect(201);
-
-      const revokedId = genRes.body.data.id;
-      createdActivationIds.push(revokedId as string);
-      const revokedCode = genRes.body.data.activationCode;
+        .send({ activationCode: 'K9M2P7X4' })
+        .expect(404);
 
       await request(app.getHttpServer())
-        .post('/api/activation/revoke')
-        .set('x-admin-key', adminKey)
-        .send({ activationId: revokedId, reason: 'Test revocation', revokeUser: false })
+        .get('/api/activation/installation-status')
+        .expect(404);
+
+      await request(app.getHttpServer())
+        .post('/api/auth/pin/setup')
+        .send({ phoneNumber: testPhoneA, pin: '4321' })
+        .expect(404);
+    });
+
+    it('rejects wrong email/password with exact message without exposing hashes and accepts professor@gmail.com', async () => {
+      const wrongPasswordRes = await request(app.getHttpServer())
+        .post('/api/auth/login')
+        .send({ email: 'professor@gmail.com', password: 'WrongPassword!' })
+        .expect(401);
+      expect(wrongPasswordRes.body.message).toBe(
+        'Invalid email or password. Please try again.',
+      );
+
+      const unknownEmailRes = await request(app.getHttpServer())
+        .post('/api/auth/login')
+        .send({ email: 'nobody@example.com', password: 'USSD123.321' })
+        .expect(401);
+      expect(unknownEmailRes.body.message).toBe(
+        'Invalid email or password. Please try again.',
+      );
+
+      await request(app.getHttpServer())
+        .post('/api/auth/login')
+        .send({ email: 'professor@gmail.com', password: '' })
+        .expect(400);
+
+      const okRes = await request(app.getHttpServer())
+        .post('/api/auth/login')
+        .send({ email: '  Professor@gmail.com ', password: 'USSD123.321' })
+        .expect(200);
+
+      expect(okRes.body.success).toBe(true);
+      expect(okRes.body.data.accessToken).toBeDefined();
+      expect(okRes.body.data.user.email).toBe('professor@gmail.com');
+      expect(okRes.body.data.user.passwordHash).toBeUndefined();
+      expect(okRes.body.data.user.pinHash).toBeUndefined();
+      expect(JSON.stringify(okRes.body)).not.toContain('USSD123.321');
+      expect(Array.isArray(okRes.body.data.user.accounts)).toBe(true);
+      expect(okRes.body.data.user.accounts.length).toBeGreaterThanOrEqual(1);
+
+      const sharedToken = okRes.body.data.accessToken as string;
+
+      // Persistent session works on protected profile & accounts endpoints
+      const meRes = await request(app.getHttpServer())
+        .get('/api/users/me')
+        .set('Authorization', `Bearer ${sharedToken}`)
+        .expect(200);
+      expect(meRes.body.data.email).toBe('professor@gmail.com');
+
+      // Logout revokes only this session and rejects further use
+      await request(app.getHttpServer())
+        .post('/api/auth/logout')
+        .set('Authorization', `Bearer ${sharedToken}`)
         .expect(200);
 
       await request(app.getHttpServer())
-        .post('/api/activation/verify')
-        .send({ activationCode: revokedCode })
-        .expect(410);
-
-      await prisma.activation.delete({ where: { id: revokedId } });
+        .get('/api/users/me')
+        .set('Authorization', `Bearer ${sharedToken}`)
+        .expect(401);
     });
   });
 
   describe('PIN Authentication, Lockout, Session Revocation & Isolation', () => {
     let userAToken: string;
 
-    it('rejects unauthorized PIN setup without valid pinSetupToken', async () => {
-      await request(app.getHttpServer())
-        .post('/api/auth/pin/setup')
-        .send({ phoneNumber: testPhoneA, pin: '4321' })
-        .expect(400);
-
-      await request(app.getHttpServer())
-        .post('/api/auth/pin/setup')
-        .send({
-          phoneNumber: testPhoneA,
-          pin: '4321',
-          pinSetupToken: 'forged-setup-token',
-        })
-        .expect(401);
-    });
-
-    it('sets up a 4-digit PIN with valid pinSetupToken and authenticates without exposing pinHash', async () => {
-      await request(app.getHttpServer())
-        .post('/api/auth/pin/setup')
-        .send({
-          phoneNumber: testPhoneA,
-          pin: '4321',
-          pinSetupToken: pinSetupTokenA,
-        })
-        .expect(200);
-
+    it('authenticates 4-digit PIN without exposing pinHash', async () => {
       const loginRes = await request(app.getHttpServer())
         .post('/api/auth/pin/verify')
         .send({ phoneNumber: testPhoneA, pin: '4321' })
@@ -468,11 +318,6 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
         .set('x-admin-key', adminKey)
         .send({ balance: '2500.50' })
         .expect(404);
-
-      await request(app.getHttpServer())
-        .get('/api/activation/admin/history')
-        .set('Authorization', `Bearer ${userAToken}`)
-        .expect(403);
 
       // Customer cannot adjust another user's account via the consolidated adjustment endpoint
       await request(app.getHttpServer())
@@ -756,52 +601,40 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
       });
     });
 
-    it('enforces strict @Throttle (10 req/min) on /api/activation/verify and /api/activation/activate', async () => {
-      const mockActivationService = {
-        verifyCode: jest.fn().mockResolvedValue({ valid: false }),
-        activate: jest.fn().mockResolvedValue({ activated: false }),
+    it('enforces strict @Throttle (10 req/min) on /api/auth/login against brute-force attempts', async () => {
+      const mockAuthService = {
+        login: jest.fn().mockResolvedValue({ accessToken: 'tok', user: {} }),
       };
 
       const mod = await Test.createTestingModule({
         imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 180 }])],
-        controllers: [ActivationController],
+        controllers: [AuthenticationController],
         providers: [
-          { provide: ActivationService, useValue: mockActivationService },
+          { provide: AuthenticationService, useValue: mockAuthService },
           { provide: APP_GUARD, useClass: ThrottlerGuard },
         ],
       })
-        .overrideGuard(AdminAuthGuard)
-        .useValue({ canActivate: () => true })
         .overrideGuard(JwtAuthGuard)
         .useValue({ canActivate: () => true })
         .compile();
 
       const throttledApp = mod.createNestApplication();
       throttledApp.setGlobalPrefix('api');
-      throttledApp.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+      throttledApp.useGlobalPipes(
+        new ValidationPipe({ whitelist: true, transform: true }),
+      );
       await throttledApp.init();
 
       try {
         for (let i = 0; i < 10; i++) {
           await request(throttledApp.getHttpServer())
-            .post('/api/activation/verify')
-            .send({ activationCode: 'INVAL123' })
+            .post('/api/auth/login')
+            .send({ email: 'professor@gmail.com', password: 'wrong' })
             .expect(200);
         }
         await request(throttledApp.getHttpServer())
-          .post('/api/activation/verify')
-          .send({ activationCode: 'INVAL123' })
-          .expect(429);
-
-        for (let i = 0; i < 10; i++) {
-          await request(throttledApp.getHttpServer())
-            .post('/api/activation/activate')
-            .send({ activationCode: 'INVAL123', installationId: 'inst-1' })
-            .expect(200);
-        }
-        await request(throttledApp.getHttpServer())
-          .post('/api/activation/activate')
-          .send({ activationCode: 'INVAL123', installationId: 'inst-1' })
+          .post('/api/auth/login')
+          .send({ email: 'professor@gmail.com', password: 'wrong' })
           .expect(429);
       } finally {
         await throttledApp.close();
