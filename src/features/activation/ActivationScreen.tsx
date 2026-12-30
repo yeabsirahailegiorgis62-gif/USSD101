@@ -1,60 +1,67 @@
 import { useState, type FormEvent } from 'react';
-import { ApiRequestError } from '@/services/apiClient';
+import { ApiRequestError, isConnectionError } from '@/services/apiClient';
 import { activationService } from '@/services/activationService';
 import { useAppStore } from '@/store/useAppStore';
-import { ETHIOPIAN_MOBILE_REGEX, normalizeEthiopianPhone } from '@/utils/phone';
 
 export function ActivationScreen() {
   const {
     installationId,
-    phoneNumber: storedPhone,
     sessionNotice,
     clearSessionNotice,
     handleActivated,
-    goToPinAuth,
   } = useAppStore();
 
-  const [phoneNumber, setPhoneNumber] = useState(storedPhone || '');
   const [activationCode, setActivationCode] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    message: string;
+    kind: 'validation' | 'connection';
+  } | null>(null);
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setError(null);
     clearSessionNotice();
 
-    const normalizedPhone = normalizeEthiopianPhone(phoneNumber);
-    const normalizedCode = activationCode.trim().toUpperCase();
+    const normalizedCode = activationCode
+      .replace(/[\s-]+/g, '')
+      .trim()
+      .toUpperCase();
 
-    if (!ETHIOPIAN_MOBILE_REGEX.test(normalizedPhone)) {
-      setError('Enter a valid phone number starting with 09 or 07 (10 digits).');
-      return;
-    }
-
-    if (!normalizedCode) {
-      setError('Enter the activation code provided by your administrator.');
+    if (!/^[A-Z0-9]{8}$/.test(normalizedCode)) {
+      setError({
+        kind: 'validation',
+        message: 'Enter your 8-character activation code.',
+      });
       return;
     }
 
     setIsSubmitting(true);
     try {
       const result = await activationService.activate({
-        phoneNumber: normalizedPhone,
         activationCode: normalizedCode,
         installationId,
       });
 
-      handleActivated({
-        phoneNumber: result.phoneNumber ?? normalizedPhone,
-        pinSetupToken: result.pinSetupToken,
-        hasPin: result.hasPin,
-      });
+      await handleActivated(result);
     } catch (err) {
-      if (err instanceof ApiRequestError) {
-        setError(err.message);
+      if (isConnectionError(err)) {
+        setError({
+          kind: 'connection',
+          message:
+            'Unable to connect to the activation server. Please check your internet connection or wait a moment for the server to wake up, then try again.',
+        });
+      } else if (err instanceof ApiRequestError) {
+        setError({
+          kind: 'validation',
+          message: err.message,
+        });
       } else {
-        setError('Unable to verify activation. Please check your connection and try again.');
+        setError({
+          kind: 'connection',
+          message:
+            'Connection error while contacting activation server. Please try again.',
+        });
       }
     } finally {
       setIsSubmitting(false);
@@ -62,8 +69,8 @@ export function ActivationScreen() {
   }
 
   return (
-    <div className="flex-1 flex flex-col justify-between bg-slate-950 text-white px-5 py-8 overflow-y-auto">
-      <div className="w-full max-w-sm mx-auto my-auto space-y-6">
+    <div className="flex-1 flex flex-col justify-center bg-slate-950 text-white px-5 py-8 overflow-y-auto">
+      <div className="w-full max-w-sm mx-auto space-y-6">
         <div className="text-center space-y-2">
           <div className="mx-auto w-14 h-14 rounded-2xl bg-[#0464C5] flex items-center justify-center shadow-lg shadow-blue-950/50">
             <svg
@@ -77,7 +84,7 @@ export function ActivationScreen() {
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Phone</h1>
           <p className="text-sm text-slate-400">
-            Enter your phone number and administrator activation code to continue.
+            Enter your activation code to unlock the application.
           </p>
         </div>
 
@@ -97,27 +104,6 @@ export function ActivationScreen() {
         >
           <div>
             <label
-              htmlFor="activation-phone"
-              className="block text-xs font-medium text-slate-300 mb-1.5"
-            >
-              Phone Number
-            </label>
-            <input
-              id="activation-phone"
-              name="phoneNumber"
-              type="tel"
-              inputMode="tel"
-              autoComplete="tel"
-              value={phoneNumber}
-              onChange={(e) => setPhoneNumber(e.target.value)}
-              placeholder="09XXXXXXXX"
-              disabled={isSubmitting}
-              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-3 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-60"
-            />
-          </div>
-
-          <div>
-            <label
               htmlFor="activation-code"
               className="block text-xs font-medium text-slate-300 mb-1.5"
             >
@@ -129,20 +115,29 @@ export function ActivationScreen() {
               type="text"
               autoCapitalize="characters"
               autoComplete="one-time-code"
+              maxLength={12}
               value={activationCode}
-              onChange={(e) => setActivationCode(e.target.value.toUpperCase())}
-              placeholder="CBE-XXXX-XXXX"
+              onChange={(e) => {
+                setActivationCode(e.target.value.toUpperCase());
+                setError(null);
+              }}
+              placeholder="A1B2C3D4"
               disabled={isSubmitting}
-              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-3 text-sm font-mono tracking-wider text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-60"
+              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-3 text-base text-center font-mono tracking-[0.25em] text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-60"
             />
           </div>
 
           {error && (
             <div
               role="alert"
-              className="rounded-xl bg-red-950/70 border border-red-800/70 px-3.5 py-2.5 text-xs text-red-200"
+              data-error-kind={error.kind}
+              className={`rounded-xl px-3.5 py-2.5 text-xs border ${
+                error.kind === 'connection'
+                  ? 'bg-amber-950/70 border-amber-700/70 text-amber-200'
+                  : 'bg-red-950/70 border-red-800/70 text-red-200'
+              }`}
             >
-              {error}
+              {error.message}
             </div>
           )}
 
@@ -154,19 +149,6 @@ export function ActivationScreen() {
             {isSubmitting ? 'Activating...' : 'Activate'}
           </button>
         </form>
-
-        <div className="text-center">
-          <button
-            type="button"
-            onClick={() => {
-              clearSessionNotice();
-              goToPinAuth(normalizeEthiopianPhone(phoneNumber) || phoneNumber);
-            }}
-            className="text-xs font-medium text-blue-400 hover:text-blue-300 transition-colors"
-          >
-            Already activated? Sign in with PIN
-          </button>
-        </div>
       </div>
     </div>
   );

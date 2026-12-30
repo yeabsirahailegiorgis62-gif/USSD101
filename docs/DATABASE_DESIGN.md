@@ -68,9 +68,7 @@ Transaction (1) ---- (0..1) AccountAdjustment
 | Column | Type | Constraints / Notes |
 | --- | --- | --- |
 | `id` | `UUID` | Primary key |
-| `activationCodeHash` | `String` | Unique HMAC-SHA256 hash of activation code |
-| `phoneNumber` | `String?` | Normalized target phone number (`09...` / `07...`) bound to the code |
-| `intendedFullName` | `String?` | Optional customer name recorded at generation |
+| `activationCodeHash` | `String` | Unique HMAC-SHA256 hash of 8-character activation code |
 | `status` | `ActivationStatus` | `GENERATED`, `AVAILABLE`, `USED`, `ACTIVATED`, `EXPIRED`, `REVOKED` |
 | `expiresAt` | `DateTime` | Expiration timestamp |
 | `usedAt` | `DateTime?` | Timestamp when claimed |

@@ -35,9 +35,10 @@ Errors are formatted by `AllExceptionsFilter`:
 
 | Method | Endpoint | Auth | Description |
 | --- | --- | --- | --- |
-| `POST` | `/api/activation/generate` | `AdminAuthGuard` | Generates a cryptographically random single-use activation code (`CBE-XXXX-XXXX`), stores HMAC-SHA256 hash, returns plaintext code once. |
-| `POST` | `/api/activation/verify` | Public (`10 req/min` throttle) | Validates code format, existence, expiration, revocation, and unused state. |
-| `POST` | `/api/activation/activate` | Public (`10 req/min` throttle) | Atomically claims an `AVAILABLE` code, binds `userId` & `installationId`, transitions `USED -> ACTIVATED`, and activates the user. |
+| `POST` | `/api/activation/generate` | `AdminAuthGuard` | Generates a unique 8-character alphanumeric single-use code (24h default TTL), stores HMAC-SHA256 hash, returns plaintext code once. |
+| `POST` | `/api/activation/verify` | Public (`10 req/min` throttle) | Validates 8-character code existence, expiration, revocation, and unused state. |
+| `POST` | `/api/activation/activate` | Public (`10 req/min` throttle) | Atomically claims an `AVAILABLE` code, provisions/activates demo user & saving account, and issues a signed `activationCredential` (+ session `accessToken`). |
+| `POST` | `/api/activation/credential-status` | Public | Verifies the signed `activationCredential` and synchronizes revocation/active status with PostgreSQL. |
 | `GET` | `/api/activation/status` | `JwtAuthGuard` | Returns the authenticated user's activation status and history. |
 | `GET` | `/api/activation/admin/history` | `AdminAuthGuard` | Lists activation records (optionally filtered by `?userId=`). |
 | `POST` | `/api/activation/revoke` | `AdminAuthGuard` | Revokes an activation code (and optionally the user's activation + active sessions). |
@@ -122,9 +123,9 @@ See [ADMIN_DASHBOARD.md](ADMIN_DASHBOARD.md) for provisioning, RBAC, and audit l
 | `GET` | `/api/admin/customers/:id` | `ACTIVATION_ADMIN` JWT | Returns customer profile, accounts, transactions, activations, and messages. |
 | `PATCH` | `/api/admin/customers/:id/status` | `ACTIVATION_ADMIN` JWT | Suspends or reactivates a customer with mandatory `reason`; revokes active sessions on suspend. |
 | `POST` | `/api/admin/customers/:id/deactivate` | `ACTIVATION_ADMIN` JWT | Deactivates an activated account (`activationStatus = REVOKED`), revokes activation codes, invalidates sessions, cancels USSD sessions, and logs `CUSTOMER_DEACTIVATED`. |
-| `GET` | `/api/admin/activations` | `ACTIVATION_ADMIN` JWT | Normalizes expired unused codes to `EXPIRED`, lists activation code lifecycle records by phone number without hashes (`?search=&status=&page=&limit=`), and returns `summary` counts (`available`, `activated`, `expired`, `revoked`). |
-| `POST` | `/api/admin/activations/generate` | `ACTIVATION_ADMIN` JWT | Generates a single-use phone-bound activation code (optional `fullName`, default 24h TTL; rejects duplicate/activated phones with `409`) and records `ACTIVATION_GENERATED` audit log. |
-| `POST` | `/api/admin/activations/:id/revoke` | `ACTIVATION_ADMIN` JWT | Revokes an eligible unused activation code (`400` if already `REVOKED`) and records `ACTIVATION_REVOKED` audit log. |
+| `GET` | `/api/admin/activations` | `ACTIVATION_ADMIN` JWT | Normalizes expired unused codes to `EXPIRED`, lists activation code records without hashes (`?search=&status=&page=&limit=`), and returns `summary` counts (`available`, `activated`, `expired`, `revoked`). |
+| `POST` | `/api/admin/activations/generate` | `ACTIVATION_ADMIN` JWT | Generates a single-use 8-character activation code (default 24h TTL) and records `ACTIVATION_GENERATED` audit log. |
+| `POST` | `/api/admin/activations/:id/revoke` | `ACTIVATION_ADMIN` JWT | Revokes an unused or active activation (`400` if already `REVOKED`) and records `ACTIVATION_REVOKED` audit log. |
 | `GET` | `/api/admin/accounts` | `ACTIVATION_ADMIN` JWT | Paginated account directory (`?search=&isActive=&page=&limit=`). |
 | `GET` | `/api/admin/accounts/:id` | `ACTIVATION_ADMIN` JWT | Returns account details, recent ledger entries, and recent balance adjustments including `actorRole`, `actorIdentifier`, and `actorUser`. |
 | `POST` | `/api/admin/accounts/:id/adjust` | `ACTIVATION_ADMIN` JWT | Executes an atomic, idempotent, `FOR UPDATE` row-locked `CREDIT`/`DEBIT` with `LedgerEntry`, `AccountAdjustment` (`actorRole: ADMIN`), and `AdminAuditLog`. |

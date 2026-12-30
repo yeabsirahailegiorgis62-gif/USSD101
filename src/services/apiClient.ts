@@ -13,6 +13,18 @@ export class ApiRequestError extends Error {
   }
 }
 
+export function isConnectionError(error: unknown): boolean {
+  if (!(error instanceof ApiRequestError)) {
+    return false;
+  }
+  return (
+    error.statusCode === 0 ||
+    error.statusCode === 502 ||
+    error.statusCode === 503 ||
+    error.statusCode === 504
+  );
+}
+
 let unauthorizedHandler: (() => void) | null = null;
 
 export function registerUnauthorizedHandler(handler: () => void): void {
@@ -21,7 +33,10 @@ export function registerUnauthorizedHandler(handler: () => void): void {
 
 export function getStoredAccessToken(): string | null {
   try {
-    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+    return (
+      window.sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
+      window.localStorage.getItem(TOKEN_STORAGE_KEY)
+    );
   } catch {
     return null;
   }
@@ -31,8 +46,10 @@ export function setStoredAccessToken(token: string | null): void {
   try {
     if (token) {
       window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
     } else {
       window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      window.localStorage.removeItem(TOKEN_STORAGE_KEY);
     }
   } catch {
     // Ignore storage errors in restricted contexts
@@ -90,7 +107,7 @@ export async function apiRequest<T>(
       throw err;
     }
     throw new ApiRequestError(
-      'Unable to reach backend server. Ensure the backend service is running and reachable.',
+      'Unable to connect to the server. Check your internet connection or retry in a moment.',
       0,
     );
   }
@@ -104,6 +121,17 @@ export async function apiRequest<T>(
     if (response.status === 401 && authenticated && !skipUnauthorizedHook) {
       setStoredAccessToken(null);
       unauthorizedHandler?.();
+    }
+    if (
+      (response.status === 502 ||
+        response.status === 503 ||
+        response.status === 504) &&
+      (!payload || !('message' in payload))
+    ) {
+      throw new ApiRequestError(
+        'Server is starting up or temporarily unreachable. Please try again in a moment.',
+        response.status,
+      );
     }
     const message =
       payload && 'message' in payload && typeof payload.message === 'string'

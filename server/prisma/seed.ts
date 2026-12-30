@@ -226,14 +226,11 @@ async function main(): Promise<void> {
       },
       update: {
         userId: quickUser.id,
-        phoneNumber: '0911070816',
         status: ActivationStatus.ACTIVATED,
       },
       create: {
         activationCodeHash:
           '7c6c2d4c5fdcda12ee8c294d0eccf2123cbca9dde8b30d959e4f4793c65593ed',
-        phoneNumber: '0911070816',
-        intendedFullName: 'Demo User',
         status: ActivationStatus.ACTIVATED,
         expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
         usedAt: new Date(),

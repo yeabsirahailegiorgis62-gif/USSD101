@@ -21,6 +21,7 @@ import {
   ActivateDto,
   GenerateActivationDto,
   RevokeActivationDto,
+  SyncCredentialDto,
   VerifyActivationDto,
 } from './dto/activation.dto';
 
@@ -52,6 +53,13 @@ export class ActivationController {
   async activate(@Body() dto: ActivateDto) {
     const result = await this.activationService.activate(dto);
     return okResponse('Activation successful', result);
+  }
+
+  @Post('credential-status')
+  @HttpCode(HttpStatus.OK)
+  async credentialStatus(@Body() dto: SyncCredentialDto) {
+    const result = await this.activationService.syncCredentialStatus(dto);
+    return okResponse('Activation credential status checked', result);
   }
 
   @Get('installation-status')

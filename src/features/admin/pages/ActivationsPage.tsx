@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ApiRequestError } from '@/services/apiClient';
 import { adminService } from '@/services/adminService';
 import type {
@@ -6,7 +6,6 @@ import type {
   AdminGeneratedActivation,
   PaginationMeta,
 } from '@/types/admin.types';
-import { ETHIOPIAN_MOBILE_REGEX, normalizeEthiopianPhone } from '@/utils/phone';
 import {
   AdminModal,
   EmptyState,
@@ -16,6 +15,19 @@ import {
   PaginationBar,
   StatusBadge,
 } from '../components/AdminUi';
+
+const STATUS_LABELS: Record<string, string> = {
+  AVAILABLE: 'Unused',
+  ACTIVATED: 'Activated',
+  EXPIRED: 'Expired',
+  REVOKED: 'Revoked',
+  USED: 'Activated',
+  GENERATED: 'Unused',
+};
+
+function formatStatusLabel(status: string): string {
+  return STATUS_LABELS[status.toUpperCase()] ?? status;
+}
 
 export function ActivationsPage() {
   const [items, setItems] = useState<AdminActivationItem[]>([]);
@@ -36,27 +48,18 @@ export function ActivationsPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [phoneInput, setPhoneInput] = useState('');
-  const [fullNameInput, setFullNameInput] = useState('');
-  const [ttlHours, setTtlHours] = useState('24');
   const [isGenerating, setIsGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
-  const [generatedCode, setGeneratedCode] = useState<AdminGeneratedActivation | null>(null);
+  const [generatedCode, setGeneratedCode] =
+    useState<AdminGeneratedActivation | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const [revokeTarget, setRevokeTarget] = useState<AdminActivationItem | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<AdminActivationItem | null>(
+    null,
+  );
   const [revokeReason, setRevokeReason] = useState('');
   const [isRevoking, setIsRevoking] = useState(false);
   const [revokeError, setRevokeError] = useState<string | null>(null);
-
-  const [deactivateTarget, setDeactivateTarget] = useState<{
-    userId: string;
-    phoneNumber: string;
-    fullName: string;
-  } | null>(null);
-  const [deactivateReason, setDeactivateReason] = useState('');
-  const [isDeactivating, setIsDeactivating] = useState(false);
-  const [deactivateError, setDeactivateError] = useState<string | null>(null);
 
   const load = useCallback(
     async (page = 1) => {
@@ -78,7 +81,7 @@ export function ActivationsPage() {
         setError(
           err instanceof ApiRequestError
             ? err.message
-            : 'Unable to load activation records.',
+            : 'Unable to load activation codes.',
         );
       } finally {
         setIsLoading(false);
@@ -91,35 +94,13 @@ export function ActivationsPage() {
     void load(1);
   }, [load]);
 
-  async function handleGenerate(event: FormEvent) {
-    event.preventDefault();
+  async function handleGenerate() {
     setGenerateError(null);
-
-    const normalizedPhone = normalizeEthiopianPhone(phoneInput);
-    if (!ETHIOPIAN_MOBILE_REGEX.test(normalizedPhone)) {
-      setGenerateError(
-        'Enter a valid Ethiopian mobile number starting with 09 or 07 (10 digits).',
-      );
-      return;
-    }
-
-    const parsedTtl = Number.parseInt(ttlHours, 10);
-    if (!Number.isInteger(parsedTtl) || parsedTtl < 1 || parsedTtl > 720) {
-      setGenerateError('Validity period must be between 1 and 720 hours.');
-      return;
-    }
-
     setIsGenerating(true);
     try {
-      const created = await adminService.generateActivation({
-        phoneNumber: normalizedPhone,
-        ...(fullNameInput.trim() ? { fullName: fullNameInput.trim() } : {}),
-        ttlHours: parsedTtl,
-      });
+      const created = await adminService.generateActivation({ ttlHours: 24 });
       setGeneratedCode(created);
       setCopiedId(null);
-      setPhoneInput('');
-      setFullNameInput('');
       await load(1);
     } catch (err) {
       setGenerateError(
@@ -134,11 +115,27 @@ export function ActivationsPage() {
 
   async function handleCopyCode(text: string, id: string) {
     try {
-      await navigator.clipboard?.writeText(text);
-      setCopiedId(id);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
     } catch {
-      setCopiedId(id);
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        // Non-fatal fallback
+      }
     }
+    setCopiedId(id);
   }
 
   async function handleRevokeConfirm() {
@@ -148,7 +145,7 @@ export function ActivationsPage() {
     try {
       await adminService.revokeActivation(revokeTarget.id, {
         reason: revokeReason.trim() || 'Revoked by administrator',
-        revokeUser: false,
+        revokeUser: revokeTarget.status === 'ACTIVATED',
       });
       setRevokeTarget(null);
       setRevokeReason('');
@@ -157,44 +154,22 @@ export function ActivationsPage() {
       setRevokeError(
         err instanceof ApiRequestError
           ? err.message
-          : 'Unable to revoke activation code.',
+          : 'Unable to revoke activation.',
       );
     } finally {
       setIsRevoking(false);
     }
   }
 
-  async function handleDeactivateConfirm() {
-    if (!deactivateTarget) return;
-    setIsDeactivating(true);
-    setDeactivateError(null);
-    try {
-      await adminService.deactivateCustomer(deactivateTarget.userId, {
-        reason: deactivateReason.trim() || 'Deactivated by administrator',
-      });
-      setDeactivateTarget(null);
-      setDeactivateReason('');
-      await load(meta.page);
-    } catch (err) {
-      setDeactivateError(
-        err instanceof ApiRequestError
-          ? err.message
-          : 'Unable to deactivate customer account.',
-      );
-    } finally {
-      setIsDeactivating(false);
-    }
-  }
-
   return (
     <div className="space-y-5">
       <p className="text-xs text-slate-500">
-        Generate single-use phone activation codes, revoke unused codes, or deactivate active customer accounts.
+        Generate one-time 8-character activation codes (valid for 24 hours), copy codes, or revoke unused and active activations.
       </p>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <p className="text-xs text-slate-500">Available Codes</p>
+          <p className="text-xs text-slate-500">Unused</p>
           <p className="text-xl font-semibold text-blue-700 mt-1 tabular-nums">
             {summary.available}
           </p>
@@ -220,84 +195,25 @@ export function ActivationsPage() {
       </div>
 
       <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900">
-            Generate Activation Code
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Codes are single-use, bound to the target phone number, and hashed before database storage.
-          </p>
-        </div>
-
-        <form
-          onSubmit={handleGenerate}
-          className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
-          noValidate
-        >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <label
-              htmlFor="admin-activation-phone"
-              className="block text-xs font-medium text-slate-700 mb-1"
-            >
-              Phone Number
-            </label>
-            <input
-              id="admin-activation-phone"
-              type="tel"
-              inputMode="tel"
-              value={phoneInput}
-              onChange={(e) => setPhoneInput(e.target.value)}
-              placeholder="09XXXXXXXX"
-              disabled={isGenerating}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="admin-activation-fullname"
-              className="block text-xs font-medium text-slate-700 mb-1"
-            >
-              Customer Name (Optional)
-            </label>
-            <input
-              id="admin-activation-fullname"
-              type="text"
-              value={fullNameInput}
-              onChange={(e) => setFullNameInput(e.target.value)}
-              placeholder="e.g. Abebe Bikila"
-              disabled={isGenerating}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="admin-activation-ttl"
-              className="block text-xs font-medium text-slate-700 mb-1"
-            >
-              Expiration (Hours)
-            </label>
-            <input
-              id="admin-activation-ttl"
-              type="number"
-              min={1}
-              max={720}
-              value={ttlHours}
-              onChange={(e) => setTtlHours(e.target.value)}
-              disabled={isGenerating}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+            <h3 className="text-sm font-semibold text-slate-900">
+              Generate Activation Code
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Single-use 8-character code hashed in PostgreSQL and valid for 24 hours.
+            </p>
           </div>
 
           <button
-            type="submit"
+            type="button"
+            onClick={() => void handleGenerate()}
             disabled={isGenerating}
-            className="w-full rounded-lg bg-[#0464C5] hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 transition-colors disabled:opacity-60"
+            className="rounded-lg bg-[#0464C5] hover:bg-blue-700 text-white text-sm font-medium px-4 py-2.5 transition-colors disabled:opacity-60 shrink-0"
           >
             {isGenerating ? 'Generating...' : 'Generate Activation Code'}
           </button>
-        </form>
+        </div>
 
         {generateError && <ErrorBanner message={generateError} />}
 
@@ -308,28 +224,19 @@ export function ActivationsPage() {
           >
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">
-                Activation Code Ready
+                One-Time Activation Code Generated
               </p>
               <div className="flex flex-wrap items-center gap-3">
                 <code
                   data-testid="generated-activation-code"
-                  className="text-lg font-mono font-bold text-slate-900 bg-white px-3 py-1 rounded-lg border border-emerald-200"
+                  className="text-lg font-mono font-bold tracking-widest text-slate-900 bg-white px-3.5 py-1.5 rounded-lg border border-emerald-200"
                 >
                   {generatedCode.activationCode}
                 </code>
-                <span className="text-xs text-slate-700">
-                  Phone:{' '}
-                  <strong className="font-mono">
-                    {generatedCode.phoneNumber ?? '—'}
-                  </strong>
-                  {generatedCode.intendedFullName
-                    ? ` (${generatedCode.intendedFullName})`
-                    : ''}
-                </span>
               </div>
               <p className="text-[11px] text-emerald-800">
-                Share this code directly with the customer. Expires{' '}
-                {formatDateTime(generatedCode.expiresAt)}. Shown once only.
+                Copy and share this code now. Expires{' '}
+                {formatDateTime(generatedCode.expiresAt)} (24 hours).
               </p>
             </div>
 
@@ -362,7 +269,7 @@ export function ActivationsPage() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by phone number, customer name, or activation ID..."
+              placeholder="Search by activation ID or installation ID..."
               className="flex-1 min-w-[220px] rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
             <select
@@ -372,10 +279,10 @@ export function ActivationsPage() {
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
               <option value="">All Statuses</option>
-              <option value="AVAILABLE">AVAILABLE</option>
-              <option value="ACTIVATED">ACTIVATED</option>
-              <option value="EXPIRED">EXPIRED</option>
-              <option value="REVOKED">REVOKED</option>
+              <option value="AVAILABLE">Unused</option>
+              <option value="ACTIVATED">Activated</option>
+              <option value="EXPIRED">Expired</option>
+              <option value="REVOKED">Revoked</option>
             </select>
           </div>
           <button
@@ -394,20 +301,20 @@ export function ActivationsPage() {
         )}
 
         {isLoading ? (
-          <LoadingState label="Loading activation records..." />
+          <LoadingState label="Loading activation codes..." />
         ) : items.length === 0 ? (
           <EmptyState
-            title="No activation records found"
-            description="Generate an activation code above or clear active filters."
+            title="No activation codes found"
+            description="Click Generate Activation Code above or clear filters."
           />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Phone Number</th>
-                  <th className="px-4 py-3 font-medium">Code Status</th>
-                  <th className="px-4 py-3 font-medium">Account Status</th>
+                  <th className="px-4 py-3 font-medium">Code ID</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium">Created</th>
                   <th className="px-4 py-3 font-medium">Expires</th>
                   <th className="px-4 py-3 font-medium">Activated At</th>
                   <th className="px-4 py-3 font-medium text-right">Actions</th>
@@ -415,38 +322,34 @@ export function ActivationsPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {items.map((item) => {
-                  const displayPhone =
-                    item.phoneNumber ?? item.user?.phoneNumber ?? '—';
-                  const displayName =
-                    item.user?.fullName ?? item.intendedFullName ?? null;
-                  const canRevoke = item.status === 'AVAILABLE';
-                  const canDeactivate =
-                    item.user?.activationStatus === 'ACTIVATED';
+                  const canRevoke =
+                    item.status === 'AVAILABLE' || item.status === 'ACTIVATED';
+                  const statusLabel = formatStatusLabel(item.status);
 
                   return (
                     <tr key={item.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3">
                         <p className="font-mono font-medium text-slate-900">
-                          {displayPhone}
+                          {item.id.slice(0, 8)}
                         </p>
-                        {displayName && (
-                          <p className="text-slate-500 mt-0.5">{displayName}</p>
+                        {item.installationId && (
+                          <p className="text-[11px] text-slate-500 mt-0.5 truncate max-w-[200px]">
+                            Device: {item.installationId.slice(0, 12)}
+                          </p>
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <StatusBadge status={item.status} />
+                        <div className="flex items-center gap-2">
+                          <StatusBadge status={statusLabel} />
+                        </div>
                         {item.revokedReason && (
                           <p className="text-[11px] text-slate-500 mt-1 max-w-[200px] truncate">
                             {item.revokedReason}
                           </p>
                         )}
                       </td>
-                      <td className="px-4 py-3">
-                        {item.user ? (
-                          <StatusBadge status={item.user.activationStatus} />
-                        ) : (
-                          <span className="text-slate-400">Unclaimed</span>
-                        )}
+                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                        {formatDateTime(item.createdAt)}
                       </td>
                       <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                         {formatDateTime(item.expiresAt)}
@@ -454,8 +357,8 @@ export function ActivationsPage() {
                       <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                         {formatDateTime(item.activatedAt)}
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
-                        {canRevoke && (
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        {canRevoke ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -465,27 +368,11 @@ export function ActivationsPage() {
                             }}
                             className="px-2.5 py-1.5 rounded-md border border-red-200 bg-red-50 text-red-700 font-medium hover:bg-red-100"
                           >
-                            Revoke Code
+                            {item.status === 'ACTIVATED'
+                              ? 'Revoke Activation'
+                              : 'Revoke Code'}
                           </button>
-                        )}
-                        {canDeactivate && item.user && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDeactivateError(null);
-                              setDeactivateReason('');
-                              setDeactivateTarget({
-                                userId: item.user!.id,
-                                phoneNumber: item.user!.phoneNumber,
-                                fullName: item.user!.fullName,
-                              });
-                            }}
-                            className="px-2.5 py-1.5 rounded-md bg-red-600 text-white font-medium hover:bg-red-700"
-                          >
-                            Deactivate
-                          </button>
-                        )}
-                        {!canRevoke && !canDeactivate && (
+                        ) : (
                           <span className="text-slate-400">—</span>
                         )}
                       </td>
@@ -502,16 +389,18 @@ export function ActivationsPage() {
 
       {revokeTarget && (
         <AdminModal
-          title="Revoke Unused Activation Code"
+          title={
+            revokeTarget.status === 'ACTIVATED'
+              ? 'Revoke Active Activation'
+              : 'Revoke Unused Activation Code'
+          }
           onClose={() => setRevokeTarget(null)}
         >
           <div className="space-y-4">
             <p className="text-sm text-slate-600">
-              Revoke the unused activation code for{' '}
-              <strong className="font-mono text-slate-900">
-                {revokeTarget.phoneNumber ?? 'this phone number'}
-              </strong>
-              ? The code will immediately stop working.
+              {revokeTarget.status === 'ACTIVATED'
+                ? `Revoke activation ${revokeTarget.id.slice(0, 8)}? The device will lose access as soon as it synchronizes with the backend.`
+                : `Revoke unused activation code ${revokeTarget.id.slice(0, 8)}? It will immediately stop working.`}
             </p>
             <div>
               <label
@@ -525,7 +414,7 @@ export function ActivationsPage() {
                 type="text"
                 value={revokeReason}
                 onChange={(e) => setRevokeReason(e.target.value)}
-                placeholder="Reason for revoking code..."
+                placeholder="Reason for revocation..."
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
@@ -545,55 +434,6 @@ export function ActivationsPage() {
                 className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium disabled:opacity-60"
               >
                 {isRevoking ? 'Revoking...' : 'Confirm Revoke'}
-              </button>
-            </div>
-          </div>
-        </AdminModal>
-      )}
-
-      {deactivateTarget && (
-        <AdminModal
-          title="Deactivate Customer Account"
-          onClose={() => setDeactivateTarget(null)}
-        >
-          <div className="space-y-4">
-            <p className="text-sm text-slate-600">
-              Deactivate{' '}
-              <strong className="text-slate-900">{deactivateTarget.fullName}</strong>{' '}
-              (<span className="font-mono">{deactivateTarget.phoneNumber}</span>)? All active sessions and USSD sessions will be terminated immediately, and the phone will require a new activation code to re-activate.
-            </p>
-            <div>
-              <label
-                htmlFor="deactivate-account-reason"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Reason
-              </label>
-              <input
-                id="deactivate-account-reason"
-                type="text"
-                value={deactivateReason}
-                onChange={(e) => setDeactivateReason(e.target.value)}
-                placeholder="Reason for deactivation..."
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-            {deactivateError && <ErrorBanner message={deactivateError} />}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDeactivateTarget(null)}
-                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isDeactivating}
-                onClick={() => void handleDeactivateConfirm()}
-                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium disabled:opacity-60"
-              >
-                {isDeactivating ? 'Deactivating...' : 'Confirm Deactivate'}
               </button>
             </div>
           </div>

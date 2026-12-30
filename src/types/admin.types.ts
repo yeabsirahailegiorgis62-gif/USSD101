@@ -60,8 +60,6 @@ export interface AdminDashboardData {
   }>;
   recentActivations: Array<{
     id: string;
-    phoneNumber?: string | null;
-    intendedFullName?: string | null;
     status: string;
     expiresAt: string;
     activatedAt: string | null;
@@ -152,8 +150,6 @@ export interface AdminCustomerDetail {
 
 export interface AdminActivationItem {
   id: string;
-  phoneNumber: string | null;
-  intendedFullName?: string | null;
   status: string;
   expiresAt: string;
   usedAt: string | null;
@@ -174,8 +170,6 @@ export interface AdminActivationItem {
 
 export interface AdminGeneratedActivation {
   id: string;
-  phoneNumber: string | null;
-  intendedFullName?: string | null;
   status: string;
   expiresAt: string;
   userId: string | null;

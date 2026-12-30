@@ -29,18 +29,9 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
   let testAccountBId: string;
   let pinSetupTokenA: string;
   const createdActivationIds: string[] = [];
+  const extraRaceUserIds: string[] = [];
   const testPhoneA = '0999000001';
   const testPhoneB = '0999000002';
-  const testExpiredPhone = '0999000003';
-  const testRevokedPhone = '0999000004';
-  const testRacePhone = '0999000005';
-  const allPhase2Phones = [
-    testPhoneA,
-    testPhoneB,
-    testExpiredPhone,
-    testRevokedPhone,
-    testRacePhone,
-  ];
 
   beforeAll(async () => {
     process.env.ACTIVATION_ADMIN_KEY = adminKey;
@@ -65,11 +56,8 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
     prisma = app.get(PrismaService);
     jwtService = app.get(JwtService);
 
-    await prisma.activation.deleteMany({
-      where: { phoneNumber: { in: allPhase2Phones } },
-    });
     const leftoverUsers = await prisma.user.findMany({
-      where: { phoneNumber: { in: allPhase2Phones } },
+      where: { phoneNumber: { in: [testPhoneA, testPhoneB] } },
       select: { id: true },
     });
     const leftoverIds = leftoverUsers.map((u) => u.id);
@@ -165,14 +153,10 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
   });
 
   afterAll(async () => {
-    const raceUsers = await prisma.user.findMany({
-      where: { phoneNumber: { in: [testRacePhone] } },
-      select: { id: true },
-    });
     const userIds = [
       testUserAId,
       testUserBId,
-      ...raceUsers.map((u) => u.id),
+      ...extraRaceUserIds,
     ].filter(Boolean);
     const targetIds = [
       ...userIds,
@@ -183,7 +167,7 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
     await prisma.adminAuditLog.deleteMany({
       where: {
         OR: [
-          { adminIdentifier: { in: allPhase2Phones } },
+          { adminIdentifier: { in: [testPhoneA, testPhoneB] } },
           ...(userIds.length > 0 ? [{ adminUserId: { in: userIds } }] : []),
           ...(targetIds.length > 0 ? [{ targetId: { in: targetIds } }] : []),
         ],
@@ -202,7 +186,7 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
       where: {
         OR: [
           { userId: { in: userIds } },
-          { phoneNumber: { in: allPhase2Phones } },
+          { id: { in: createdActivationIds } },
         ],
       },
     });
@@ -259,7 +243,7 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
 
       expect(genRes.body.success).toBe(true);
       expect(genRes.body.data.status).toBe('AVAILABLE');
-      expect(genRes.body.data.activationCode).toMatch(/^CBE-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+      expect(genRes.body.data.activationCode).toMatch(/^[A-Z0-9]{8}$/);
       validCode = genRes.body.data.activationCode;
       createdActivationIds.push(genRes.body.data.id as string);
 
@@ -275,13 +259,13 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
     it('rejects an invalid activation code', async () => {
       const res = await request(app.getHttpServer())
         .post('/api/activation/verify')
-        .send({ activationCode: 'CBE-INVALID-9999' })
+        .send({ activationCode: 'INVAL999' })
         .expect(404);
 
       expect(res.body.success).toBe(false);
     });
 
-    it('activates user with valid code, returns pinSetupToken, and rejects reuse', async () => {
+    it('activates user with valid code, issues credential + pinSetupToken, and rejects reuse', async () => {
       const actRes = await request(app.getHttpServer())
         .post('/api/activation/activate')
         .send({
@@ -293,8 +277,18 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
 
       expect(actRes.body.success).toBe(true);
       expect(actRes.body.data.status).toBe('ACTIVATED');
+      expect(actRes.body.data.activationCredential).toBeDefined();
       expect(actRes.body.data.pinSetupToken).toBeDefined();
       pinSetupTokenA = actRes.body.data.pinSetupToken;
+
+      const syncRes = await request(app.getHttpServer())
+        .post('/api/activation/credential-status')
+        .send({
+          activationCredential: actRes.body.data.activationCredential,
+          installationId: 'android-demo-device-1',
+        })
+        .expect(200);
+      expect(syncRes.body.data.active).toBe(true);
 
       const instRes = await request(app.getHttpServer())
         .get('/api/activation/installation-status?installationId=android-demo-device-1')
@@ -318,14 +312,14 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
           userId: testUserBId,
           installationId: 'android-demo-device-2',
         })
-        .expect(400);
+        .expect(409);
     });
 
     it('prevents concurrent activation redemption from activating multiple installations', async () => {
       const genRes = await request(app.getHttpServer())
         .post('/api/activation/generate')
         .set('x-admin-key', adminKey)
-        .send({ phoneNumber: testRacePhone, ttlHours: 1 })
+        .send({ ttlHours: 1 })
         .expect(201);
 
       const raceId = genRes.body.data.id;
@@ -337,30 +331,31 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
           .post('/api/activation/activate')
           .send({
             activationCode: raceCode,
-            phoneNumber: testRacePhone,
             installationId: 'device-race-1',
           }),
         request(app.getHttpServer())
           .post('/api/activation/activate')
           .send({
             activationCode: raceCode,
-            phoneNumber: testRacePhone,
             installationId: 'device-race-2',
           }),
       ]);
 
       const statuses = [res1.status, res2.status].sort();
       expect(statuses).toEqual([200, 409]);
+      const winner = res1.status === 200 ? res1 : res2;
+      if (winner.body.data.userId) {
+        extraRaceUserIds.push(winner.body.data.userId as string);
+      }
 
       await prisma.activation.delete({ where: { id: raceId } });
-      await prisma.user.deleteMany({ where: { phoneNumber: testRacePhone } });
     });
 
     it('rejects an expired activation code', async () => {
       const genRes = await request(app.getHttpServer())
         .post('/api/activation/generate')
         .set('x-admin-key', adminKey)
-        .send({ phoneNumber: '0999000003', ttlHours: 1 })
+        .send({ ttlHours: 1 })
         .expect(201);
 
       const expiredId = genRes.body.data.id;
@@ -384,7 +379,7 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
       const genRes = await request(app.getHttpServer())
         .post('/api/activation/generate')
         .set('x-admin-key', adminKey)
-        .send({ phoneNumber: '0999000004', ttlHours: 1 })
+        .send({ ttlHours: 1 })
         .expect(201);
 
       const revokedId = genRes.body.data.id;
@@ -790,23 +785,23 @@ describe('Phase 2 Backend Security, Activation & Auth (Integration)', () => {
         for (let i = 0; i < 10; i++) {
           await request(throttledApp.getHttpServer())
             .post('/api/activation/verify')
-            .send({ activationCode: 'CBE-INVALID-CODE' })
+            .send({ activationCode: 'INVAL123' })
             .expect(200);
         }
         await request(throttledApp.getHttpServer())
           .post('/api/activation/verify')
-          .send({ activationCode: 'CBE-INVALID-CODE' })
+          .send({ activationCode: 'INVAL123' })
           .expect(429);
 
         for (let i = 0; i < 10; i++) {
           await request(throttledApp.getHttpServer())
             .post('/api/activation/activate')
-            .send({ activationCode: 'CBE-INVALID-CODE', installationId: 'inst-1' })
+            .send({ activationCode: 'INVAL123', installationId: 'inst-1' })
             .expect(200);
         }
         await request(throttledApp.getHttpServer())
           .post('/api/activation/activate')
-          .send({ activationCode: 'CBE-INVALID-CODE', installationId: 'inst-1' })
+          .send({ activationCode: 'INVAL123', installationId: 'inst-1' })
           .expect(429);
       } finally {
         await throttledApp.close();

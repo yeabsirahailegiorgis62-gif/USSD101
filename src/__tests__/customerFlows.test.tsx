@@ -14,10 +14,24 @@ import { authService } from '@/services/authService';
 describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolation', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
     window.history.pushState(null, '', '/');
   });
 
-  it('routes unactivated installations to Activation Screen', async () => {
+  function makeSignedTestCredential(installationId: string, aid = 'act-1', sub = 'u-1') {
+    const b64url = (obj: Record<string, unknown>) =>
+      btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url({
+      typ: 'ACTIVATION_CREDENTIAL',
+      aid,
+      iid: installationId,
+      sub,
+      iat: Math.floor(Date.now() / 1000),
+    })}.testsig`;
+  }
+
+  it('routes unactivated installations to simple one-field Activation Screen without phone input', async () => {
     vi.spyOn(activationService, 'getInstallationStatus').mockResolvedValue({
       isActivated: false,
       activationStatus: 'UNACTIVATED',
@@ -30,55 +44,125 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     expect(
       await screen.findByRole('heading', { name: 'Phone' }),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText(/Phone Number/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Phone Number/i)).not.toBeInTheDocument();
     expect(screen.getByLabelText(/Activation Code/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Activate$/i })).toBeInTheDocument();
   });
 
-  it('activates a user with phone number and admin activation code into PIN Setup', async () => {
+  it('distinguishes invalid activation codes from backend connection failures and activates into Dialer', async () => {
+    window.localStorage.setItem('cbe_sim_installation_id', 'inst-test-1');
+    const credential = makeSignedTestCredential('inst-test-1');
+
     vi.spyOn(activationService, 'getInstallationStatus').mockResolvedValue({
       isActivated: false,
       activationStatus: 'UNACTIVATED',
       hasPin: false,
       phoneNumber: null,
     });
-    const actSpy = vi.spyOn(activationService, 'activate').mockResolvedValue({
-      id: 'act-1',
+    vi.spyOn(activationService, 'syncCredentialStatus').mockResolvedValue({
+      active: true,
       status: 'ACTIVATED',
-      usedAt: new Date().toISOString(),
-      activatedAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
-      installationId: 'inst-1',
-      userId: 'user-req-1',
-      pinSetupToken: 'setup-token-req',
-      hasPin: false,
-      phoneNumber: '0955112233',
-      fullName: 'New Customer',
     });
+
+    const actSpy = vi
+      .spyOn(activationService, 'activate')
+      .mockRejectedValueOnce(new ApiRequestError('Invalid activation code', 404))
+      .mockRejectedValueOnce(new ApiRequestError('Server unreachable', 0))
+      .mockResolvedValueOnce({
+        id: 'act-1',
+        status: 'ACTIVATED',
+        usedAt: new Date().toISOString(),
+        activatedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+        installationId: 'inst-test-1',
+        userId: 'u-1',
+        activationCredential: credential,
+        accessToken: 'cust-session-jwt',
+        hasPin: true,
+        phoneNumber: '0955112233',
+        fullName: 'Mobile Banking User',
+        user: {
+          id: 'u-1',
+          fullName: 'Mobile Banking User',
+          phoneNumber: '0955112233',
+          role: 'DEMO_USER',
+          activationStatus: 'ACTIVATED',
+        },
+      });
 
     render(<App />);
     await screen.findByRole('heading', { name: 'Phone' });
 
-    fireEvent.change(screen.getByLabelText(/Phone Number/i), {
-      target: { value: '+251 955 112 233' },
-    });
+    // Invalid code error
     fireEvent.change(screen.getByLabelText(/Activation Code/i), {
-      target: { value: 'cbe-abcd-2345' },
+      target: { value: 'k9m2p7x4' },
     });
+    fireEvent.click(screen.getByRole('button', { name: /^Activate$/i }));
+    const valAlert = await screen.findByRole('alert');
+    expect(valAlert).toHaveAttribute('data-error-kind', 'validation');
+    expect(valAlert).toHaveTextContent('Invalid activation code');
+
+    // Connection failure error
+    fireEvent.click(screen.getByRole('button', { name: /^Activate$/i }));
+    const connAlert = await screen.findByRole('alert');
+    expect(connAlert).toHaveAttribute('data-error-kind', 'connection');
+    expect(connAlert).toHaveTextContent(/Unable to connect to the activation server/i);
+
+    // Valid activation -> stores signed credential and opens Dialer immediately
     fireEvent.click(screen.getByRole('button', { name: /^Activate$/i }));
 
     await waitFor(() =>
-      expect(actSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          activationCode: 'CBE-ABCD-2345',
-          phoneNumber: '0955112233',
-        }),
-      ),
+      expect(actSpy).toHaveBeenCalledWith({
+        activationCode: 'K9M2P7X4',
+        installationId: 'inst-test-1',
+      }),
     );
     expect(
-      await screen.findByRole('heading', { name: 'Create Banking PIN' }),
+      await screen.findByRole('group', { name: 'Phone keypad' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('0955112233')).toBeInTheDocument();
+    expect(window.localStorage.getItem('cbe_sim_activation_credential')).toBe(credential);
+  });
+
+  it('opens directly into Dialer after restart even offline, and revokes on reconnect', async () => {
+    window.localStorage.setItem('cbe_sim_installation_id', 'inst-offline-1');
+    const credential = makeSignedTestCredential('inst-offline-1', 'act-off-1', 'u-off-1');
+    window.localStorage.setItem('cbe_sim_activation_credential', credential);
+    window.localStorage.setItem(
+      'cbe_sim_cached_user',
+      JSON.stringify({
+        id: 'u-off-1',
+        fullName: 'Offline User',
+        phoneNumber: '0911223344',
+        role: 'DEMO_USER',
+        activationStatus: 'ACTIVATED',
+      }),
+    );
+
+    const syncSpy = vi
+      .spyOn(activationService, 'syncCredentialStatus')
+      .mockRejectedValueOnce(new ApiRequestError('Offline', 0))
+      .mockResolvedValueOnce({
+        active: false,
+        status: 'REVOKED',
+        reason: 'Revoked by administrator',
+      });
+
+    render(<App />);
+
+    // Opens immediately offline without waiting for backend or falling back to Activation
+    expect(
+      await screen.findByRole('group', { name: 'Phone keypad' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Activation Code/i)).not.toBeInTheDocument();
+
+    // Reconnect triggers background sync and enforces admin revocation
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(syncSpy).toHaveBeenCalledTimes(2));
+    expect(
+      await screen.findByRole('heading', { name: 'Phone' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Revoked by administrator/i)).toBeInTheDocument();
+    expect(window.localStorage.getItem('cbe_sim_activation_credential')).toBeNull();
   });
 
   it('routes activated unauthenticated installation to PIN Login', async () => {
@@ -370,7 +454,7 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     ).not.toBeInTheDocument();
   });
 
-  it('allows admin to generate phone activation codes, copy them, revoke unused codes, and deactivate accounts', async () => {
+  it('allows admin to generate 8-character activation codes, copy them, and revoke unused or active codes', async () => {
     window.history.pushState(null, '', '/admin/activations');
     window.sessionStorage.setItem('cbe_admin_access_token', 'admin-jwt');
 
@@ -385,8 +469,6 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
       items: [
         {
           id: 'act-unused-1',
-          phoneNumber: '0955000001',
-          intendedFullName: 'Pending Customer',
           status: 'AVAILABLE',
           expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
           usedAt: null,
@@ -401,8 +483,6 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
         },
         {
           id: 'act-used-1',
-          phoneNumber: '0955000002',
-          intendedFullName: 'Active Customer',
           status: 'ACTIVATED',
           expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
           usedAt: new Date().toISOString(),
@@ -427,24 +507,18 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
 
     const genSpy = vi.spyOn(adminService, 'generateActivation').mockResolvedValue({
       id: 'act-issued-1',
-      phoneNumber: '0955123456',
-      intendedFullName: 'Applicant One',
       status: 'AVAILABLE',
       expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
       userId: null,
       createdAt: new Date().toISOString(),
-      activationCode: 'CBE-9999-8888',
+      activationCode: 'K9M2P7X4',
     });
 
-    const deactivateSpy = vi
-      .spyOn(adminService, 'deactivateCustomer')
+    const revokeSpy = vi
+      .spyOn(adminService, 'revokeActivation')
       .mockResolvedValue({
-        id: 'user-active-1',
-        fullName: 'Active Customer',
-        phoneNumber: '0955000002',
-        activationStatus: 'REVOKED',
-        revokedActivationsCount: 1,
-        deactivatedAt: new Date().toISOString(),
+        revokedCount: 1,
+        revokedAt: new Date().toISOString(),
       });
 
     render(<App />);
@@ -454,36 +528,28 @@ describe('Customer Lifecycle Routing, Settings Ledger Adjustment & Admin Isolati
     ).toBeInTheDocument();
     await waitFor(() => expect(listSpy).toHaveBeenCalled());
 
-    fireEvent.change(screen.getByLabelText(/Phone Number/i), {
-      target: { value: '+251 955 123 456' },
-    });
-    fireEvent.change(screen.getByLabelText(/Customer Name/i), {
-      target: { value: 'Applicant One' },
-    });
     fireEvent.click(
       screen.getByRole('button', { name: /Generate Activation Code/i }),
     );
 
     await waitFor(() =>
-      expect(genSpy).toHaveBeenCalledWith({
-        phoneNumber: '0955123456',
-        fullName: 'Applicant One',
-        ttlHours: 24,
-      }),
+      expect(genSpy).toHaveBeenCalledWith({ ttlHours: 24 }),
     );
     expect(
       await screen.findByTestId('generated-activation-banner'),
-    ).toHaveTextContent('CBE-9999-8888');
+    ).toHaveTextContent('K9M2P7X4');
+    expect(screen.getByRole('button', { name: /Copy Code/i })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /^Deactivate$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Revoke Code$/i }));
     fireEvent.change(screen.getByLabelText(/^Reason$/i), {
-      target: { value: 'Account closed by admin' },
+      target: { value: 'Unused code expired early' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Confirm Deactivate/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Revoke/i }));
 
     await waitFor(() =>
-      expect(deactivateSpy).toHaveBeenCalledWith('user-active-1', {
-        reason: 'Account closed by admin',
+      expect(revokeSpy).toHaveBeenCalledWith('act-unused-1', {
+        reason: 'Unused code expired early',
+        revokeUser: false,
       }),
     );
     window.sessionStorage.removeItem('cbe_admin_access_token');

@@ -26,6 +26,7 @@ const STATUS_STYLES: Record<string, string> = {
   COMPLETED: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   ACTIVE: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   AVAILABLE: 'bg-blue-50 text-blue-700 border-blue-200',
+  UNUSED: 'bg-blue-50 text-blue-700 border-blue-200',
   PENDING: 'bg-amber-50 text-amber-700 border-amber-200',
   PROCESSING: 'bg-amber-50 text-amber-700 border-amber-200',
   CREDIT: 'bg-emerald-50 text-emerald-700 border-emerald-200',

@@ -15,10 +15,6 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
-import {
-  ETHIOPIAN_MOBILE_REGEX,
-  transformEthiopianPhone,
-} from '../../../common/utils/phone';
 
 const trimEmptyToUndefined = ({ value }: { value: unknown }) =>
   typeof value === 'string' && value.trim() === '' ? undefined : value;
@@ -70,21 +66,6 @@ export class UpdateCustomerStatusDto {
 }
 
 export class AdminGenerateActivationDto {
-  @Transform(transformEthiopianPhone)
-  @IsOptional()
-  @IsString()
-  @Matches(ETHIOPIAN_MOBILE_REGEX, {
-    message:
-      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
-  })
-  phoneNumber?: string;
-
-  @Transform(trimEmptyToUndefined)
-  @IsOptional()
-  @IsString()
-  @MaxLength(80)
-  fullName?: string;
-
   @IsOptional()
   @IsUUID('4')
   userId?: string;

@@ -7,36 +7,43 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import {
   AccountType,
   ActivationStatus,
   Prisma,
   UserRole,
 } from '@prisma/client';
-import { createHash, createHmac, randomBytes, randomInt } from 'node:crypto';
-import {
-  ETHIOPIAN_MOBILE_REGEX,
-  normalizeEthiopianPhone,
-} from '../../common/utils/phone';
+import * as bcrypt from 'bcryptjs';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import {
   ActivateDto,
   GenerateActivationDto,
   RevokeActivationDto,
+  SyncCredentialDto,
   VerifyActivationDto,
 } from './dto/activation.dto';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+interface ActivationCredentialPayload {
+  typ?: string;
+  aid?: string;
+  iid?: string | null;
+  sub?: string;
+}
 
 @Injectable()
 export class ActivationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
+    private readonly jwtService: JwtService,
   ) {}
 
   private normalizeCode(code: string): string {
-    return code.trim().toUpperCase();
+    return code.replace(/[\s-]+/g, '').trim().toUpperCase();
   }
 
   private hashCode(code: string): string {
@@ -54,7 +61,11 @@ export class ActivationService {
       const idx = (bytes[i] ?? 0) % CODE_ALPHABET.length;
       chars += CODE_ALPHABET[idx];
     }
-    return `CBE-${chars.slice(0, 4)}-${chars.slice(4, 8)}`;
+    return chars;
+  }
+
+  private getSaltRounds(): number {
+    return this.configService.get<number>('app.bcryptSaltRounds') ?? 10;
   }
 
   private async allocateUniqueAccountNumber(
@@ -74,11 +85,26 @@ export class ActivationService {
     throw new ConflictException('Unable to allocate unique customer account number');
   }
 
+  private async allocateUniqueSyntheticPhone(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      const suffix = String(randomInt(10_000_000, 99_999_999));
+      const candidate = `09${suffix}`;
+      const exists = await tx.user.findUnique({
+        where: { phoneNumber: candidate },
+        select: { id: true },
+      });
+      if (!exists) {
+        return candidate;
+      }
+    }
+    throw new ConflictException('Unable to allocate unique demo user identifier');
+  }
+
   async createActivationCodeInTx(
     tx: Prisma.TransactionClient,
     params: {
-      phoneNumber: string;
-      intendedFullName?: string | null;
       userId?: string | null;
       adminId: string;
       ttlHours?: number;
@@ -90,15 +116,24 @@ export class ActivationService {
       24;
     const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
 
-    const rawCode = this.generateRawCode();
-    const activationCodeHash = this.hashCode(rawCode);
+    let rawCode = '';
+    let activationCodeHash = '';
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      rawCode = this.generateRawCode();
+      activationCodeHash = this.hashCode(rawCode);
+      const exists = await tx.activation.findUnique({
+        where: { activationCodeHash },
+        select: { id: true },
+      });
+      if (!exists) {
+        break;
+      }
+    }
 
     // Lifecycle: GENERATED -> AVAILABLE
     const created = await tx.activation.create({
       data: {
         activationCodeHash,
-        phoneNumber: params.phoneNumber,
-        intendedFullName: params.intendedFullName?.trim() || null,
         status: ActivationStatus.GENERATED,
         expiresAt,
         userId: params.userId ?? null,
@@ -111,8 +146,6 @@ export class ActivationService {
       data: { status: ActivationStatus.AVAILABLE },
       select: {
         id: true,
-        phoneNumber: true,
-        intendedFullName: true,
         status: true,
         expiresAt: true,
         userId: true,
@@ -128,97 +161,26 @@ export class ActivationService {
 
   async generateCode(dto: GenerateActivationDto, adminId: string) {
     return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      let existingUser = dto.userId
-        ? await tx.user.findUnique({
-            where: { id: dto.userId },
-            select: {
-              id: true,
-              fullName: true,
-              phoneNumber: true,
-              role: true,
-              activationStatus: true,
-            },
-          })
-        : null;
-
-      if (dto.userId && !existingUser) {
-        throw new NotFoundException('Target user not found');
-      }
-
-      const rawPhone = dto.phoneNumber ?? existingUser?.phoneNumber ?? '';
-      const normalizedPhone = normalizeEthiopianPhone(rawPhone);
-      if (!ETHIOPIAN_MOBILE_REGEX.test(normalizedPhone)) {
-        throw new BadRequestException(
-          'A valid 10-digit Ethiopian phone number (09XXXXXXXX or 07XXXXXXXX) is required',
-        );
-      }
-
-      if (existingUser && existingUser.phoneNumber !== normalizedPhone) {
-        throw new ConflictException('Target user phone number does not match');
-      }
-
-      // Serialize code generation per phone number to prevent duplicate/conflicting records
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`activation_phone:${normalizedPhone}`}))`;
-
-      if (!existingUser) {
-        existingUser = await tx.user.findUnique({
-          where: { phoneNumber: normalizedPhone },
+      if (dto.userId) {
+        const existingUser = await tx.user.findUnique({
+          where: { id: dto.userId },
           select: {
             id: true,
-            fullName: true,
-            phoneNumber: true,
             role: true,
-            activationStatus: true,
           },
         });
-      }
-
-      if (existingUser) {
+        if (!existingUser) {
+          throw new NotFoundException('Target user not found');
+        }
         if (existingUser.role !== UserRole.DEMO_USER) {
           throw new ConflictException(
-            'This phone number belongs to an administrative or system account',
-          );
-        }
-        if (existingUser.activationStatus === ActivationStatus.ACTIVATED) {
-          throw new ConflictException(
-            'This phone number is already activated. Deactivate the account before generating a new code.',
+            'Activation codes cannot be bound to administrative or system accounts',
           );
         }
       }
-
-      const now = new Date();
-      // Expire any stale unused codes for this phone number before checking conflicts
-      await tx.activation.updateMany({
-        where: {
-          phoneNumber: normalizedPhone,
-          status: { in: [ActivationStatus.GENERATED, ActivationStatus.AVAILABLE] },
-          expiresAt: { lte: now },
-        },
-        data: { status: ActivationStatus.EXPIRED },
-      });
-
-      const activeUnused = await tx.activation.findFirst({
-        where: {
-          phoneNumber: normalizedPhone,
-          status: { in: [ActivationStatus.GENERATED, ActivationStatus.AVAILABLE] },
-          expiresAt: { gt: now },
-        },
-        select: { id: true },
-      });
-
-      if (activeUnused) {
-        throw new ConflictException(
-          'An unused activation code already exists for this phone number. Revoke it first before generating a new code.',
-        );
-      }
-
-      const intendedFullName =
-        dto.fullName?.trim() || existingUser?.fullName || null;
 
       return this.createActivationCodeInTx(tx, {
-        phoneNumber: normalizedPhone,
-        intendedFullName,
-        userId: existingUser?.id ?? null,
+        userId: dto.userId ?? null,
         adminId,
         ttlHours: dto.ttlHours,
       });
@@ -227,37 +189,13 @@ export class ActivationService {
 
   async verifyCode(dto: VerifyActivationDto) {
     const hash = this.hashCode(dto.activationCode);
-    const normalizedPhone = dto.phoneNumber
-      ? normalizeEthiopianPhone(dto.phoneNumber)
-      : undefined;
 
     const record = await this.prisma.activation.findUnique({
       where: { activationCodeHash: hash },
     });
 
     if (!record) {
-      if (normalizedPhone) {
-        const phoneHasRecord = await this.prisma.activation.findFirst({
-          where: { phoneNumber: normalizedPhone },
-          select: { id: true },
-        });
-        if (!phoneHasRecord) {
-          throw new NotFoundException(
-            'No activation record found for this phone number',
-          );
-        }
-      }
       throw new NotFoundException('Invalid activation code');
-    }
-
-    if (
-      normalizedPhone &&
-      record.phoneNumber &&
-      record.phoneNumber !== normalizedPhone
-    ) {
-      throw new BadRequestException(
-        'Activation code does not match this phone number',
-      );
     }
 
     if (record.status === ActivationStatus.REVOKED) {
@@ -291,7 +229,6 @@ export class ActivationService {
     return {
       valid: true,
       activationId: record.id,
-      phoneNumber: record.phoneNumber,
       status: record.status,
       expiresAt: record.expiresAt,
     };
@@ -301,195 +238,354 @@ export class ActivationService {
     const hash = this.hashCode(dto.activationCode);
     const now = new Date();
 
-    return this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      let resolvedPhone = dto.phoneNumber
-        ? normalizeEthiopianPhone(dto.phoneNumber)
-        : undefined;
+    const lookup = await this.prisma.activation.findUnique({
+      where: { activationCodeHash: hash },
+      select: { id: true },
+    });
 
-      if (!resolvedPhone && dto.userId) {
-        const targetUser = await tx.user.findUnique({
-          where: { id: dto.userId },
-          select: { phoneNumber: true },
+    if (!lookup) {
+      throw new NotFoundException('Invalid activation code');
+    }
+
+    const txResult = await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        // Serialize concurrent attempts targeting the exact same activation code
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`activation_record:${lookup.id}`}))`;
+
+        const record = await tx.activation.findUnique({
+          where: { id: lookup.id },
         });
-        if (!targetUser) {
+
+        if (!record) {
+          throw new NotFoundException('Invalid activation code');
+        }
+
+        if (record.status === ActivationStatus.REVOKED) {
+          throw new GoneException('Activation code has been revoked');
+        }
+
+        if (
+          record.status === ActivationStatus.USED ||
+          record.status === ActivationStatus.ACTIVATED
+        ) {
+          throw new ConflictException('Activation code has already been used');
+        }
+
+        if (
+          record.status === ActivationStatus.EXPIRED ||
+          record.expiresAt.getTime() <= now.getTime()
+        ) {
+          return { expiredId: record.id } as const;
+        }
+
+        if (record.status !== ActivationStatus.AVAILABLE) {
+          throw new BadRequestException('Activation code is not available');
+        }
+
+        let user = dto.userId
+          ? await tx.user.findUnique({
+              where: { id: dto.userId },
+              include: { accounts: { orderBy: { createdAt: 'asc' } } },
+            })
+          : record.userId
+            ? await tx.user.findUnique({
+                where: { id: record.userId },
+                include: { accounts: { orderBy: { createdAt: 'asc' } } },
+              })
+            : null;
+
+        if (dto.userId && !user) {
           throw new NotFoundException('Target user not found');
         }
-        resolvedPhone = targetUser.phoneNumber;
-      }
 
-      if (!resolvedPhone || !ETHIOPIAN_MOBILE_REGEX.test(resolvedPhone)) {
-        throw new BadRequestException(
-          'Enter a valid 10-digit phone number (09XXXXXXXX or 07XXXXXXXX)',
-        );
-      }
-
-      // Serialize concurrent activation attempts targeting the same phone number
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`activation_phone:${resolvedPhone}`}))`;
-
-      const record = await tx.activation.findUnique({
-        where: { activationCodeHash: hash },
-      });
-
-      if (!record) {
-        const phoneHasRecord = await tx.activation.findFirst({
-          where: { phoneNumber: resolvedPhone },
-          select: { id: true },
-        });
-        if (!phoneHasRecord) {
-          throw new NotFoundException(
-            'No activation record found for this phone number',
-          );
+        if (user) {
+          if (user.role !== UserRole.DEMO_USER) {
+            throw new ConflictException(
+              'Activation cannot be applied to an administrative or system account',
+            );
+          }
+          if (user.activationStatus === ActivationStatus.SUSPENDED) {
+            throw new ForbiddenException(
+              'Account is suspended. Contact an administrator.',
+            );
+          }
+          if (record.userId && record.userId !== user.id) {
+            throw new ConflictException(
+              'Activation code is bound to another user',
+            );
+          }
+        } else {
+          const syntheticPhone = await this.allocateUniqueSyntheticPhone(tx);
+          const defaultPinHash = await bcrypt.hash('1234', this.getSaltRounds());
+          user = await tx.user.create({
+            data: {
+              fullName: 'Mobile Banking User',
+              phoneNumber: syntheticPhone,
+              pinHash: defaultPinHash,
+              role: UserRole.DEMO_USER,
+              activationStatus: ActivationStatus.ACTIVATED,
+            },
+            include: { accounts: { orderBy: { createdAt: 'asc' } } },
+          });
         }
-        throw new BadRequestException(
-          'Invalid activation code for this phone number',
-        );
-      }
 
-      if (record.phoneNumber && record.phoneNumber !== resolvedPhone) {
-        throw new BadRequestException(
-          'Activation code does not match this phone number',
-        );
-      }
-
-      if (record.status === ActivationStatus.REVOKED) {
-        throw new GoneException('Activation code has been revoked');
-      }
-
-      if (
-        record.status === ActivationStatus.USED ||
-        record.status === ActivationStatus.ACTIVATED
-      ) {
-        throw new ConflictException('Activation code has already been used');
-      }
-
-      if (
-        record.status === ActivationStatus.EXPIRED ||
-        record.expiresAt.getTime() <= now.getTime()
-      ) {
-        await tx.activation.update({
-          where: { id: record.id },
-          data: { status: ActivationStatus.EXPIRED },
-        });
-        throw new GoneException('Activation code has expired');
-      }
-
-      if (record.status !== ActivationStatus.AVAILABLE) {
-        throw new BadRequestException('Activation code is not available');
-      }
-
-      let user = await tx.user.findUnique({
-        where: { phoneNumber: resolvedPhone },
-        include: { accounts: { orderBy: { createdAt: 'asc' }, take: 1 } },
-      });
-
-      if (user) {
-        if (user.role !== UserRole.DEMO_USER) {
-          throw new ConflictException(
-            'This phone number belongs to an administrative or system account',
-          );
-        }
-        if (user.activationStatus === ActivationStatus.SUSPENDED) {
-          throw new ForbiddenException(
-            'Account is suspended. Contact an administrator.',
-          );
-        }
-        if (record.userId && record.userId !== user.id) {
-          throw new ConflictException(
-            'Activation code is bound to another user',
-          );
-        }
-      } else {
-        user = await tx.user.create({
-          data: {
-            fullName: record.intendedFullName?.trim() || 'Mobile Banking User',
-            phoneNumber: resolvedPhone,
-            role: UserRole.DEMO_USER,
-            activationStatus: ActivationStatus.PENDING,
+        // Single-use atomic claim: AVAILABLE -> USED
+        const claimed = await tx.activation.updateMany({
+          where: {
+            id: record.id,
+            status: ActivationStatus.AVAILABLE,
           },
-          include: { accounts: { orderBy: { createdAt: 'asc' }, take: 1 } },
-        });
-      }
-
-      // Single-use atomic claim: AVAILABLE -> USED
-      const claimed = await tx.activation.updateMany({
-        where: {
-          id: record.id,
-          status: ActivationStatus.AVAILABLE,
-        },
-        data: {
-          status: ActivationStatus.USED,
-          usedAt: now,
-          userId: user.id,
-          phoneNumber: resolvedPhone,
-          installationId: dto.installationId ?? null,
-        },
-      });
-
-      if (claimed.count !== 1) {
-        throw new ConflictException('Activation code has already been used');
-      }
-
-      const hasPin = Boolean(user.pinHash);
-      const pinSetupToken = hasPin ? undefined : randomBytes(32).toString('hex');
-      const pinSetupTokenHash = pinSetupToken
-        ? createHash('sha256').update(pinSetupToken).digest('hex')
-        : null;
-      const pinSetupExpiresAt = pinSetupToken
-        ? new Date(now.getTime() + 15 * 60 * 1000)
-        : null;
-
-      // Transition USED -> ACTIVATED and mark account activated
-      const activated = await tx.activation.update({
-        where: { id: record.id },
-        data: {
-          status: ActivationStatus.ACTIVATED,
-          activatedAt: now,
-          pinSetupTokenHash,
-          pinSetupExpiresAt,
-        },
-        select: {
-          id: true,
-          status: true,
-          usedAt: true,
-          activatedAt: true,
-          expiresAt: true,
-          installationId: true,
-          userId: true,
-          phoneNumber: true,
-        },
-      });
-
-      await tx.user.update({
-        where: { id: user.id },
-        data: {
-          activationStatus: ActivationStatus.ACTIVATED,
-          failedPinAttempts: 0,
-          lockedUntil: null,
-        },
-      });
-
-      if (user.accounts.length === 0) {
-        const accountNumber = await this.allocateUniqueAccountNumber(tx);
-        await tx.account.create({
           data: {
+            status: ActivationStatus.USED,
+            usedAt: now,
             userId: user.id,
-            accountNumber,
-            accountType: AccountType.SAVING,
-            balance: new Prisma.Decimal('25000.00'),
-            currency: 'ETB',
-            isActive: true,
+            installationId: dto.installationId ?? null,
           },
         });
-      }
 
+        if (claimed.count !== 1) {
+          throw new ConflictException('Activation code has already been used');
+        }
+
+        const hasPin = Boolean(user.pinHash);
+        const pinSetupToken = hasPin
+          ? undefined
+          : randomBytes(32).toString('hex');
+        const pinSetupTokenHash = pinSetupToken
+          ? createHash('sha256').update(pinSetupToken).digest('hex')
+          : null;
+        const pinSetupExpiresAt = pinSetupToken
+          ? new Date(now.getTime() + 15 * 60 * 1000)
+          : null;
+
+        // Transition USED -> ACTIVATED
+        const activated = await tx.activation.update({
+          where: { id: record.id },
+          data: {
+            status: ActivationStatus.ACTIVATED,
+            activatedAt: now,
+            pinSetupTokenHash,
+            pinSetupExpiresAt,
+          },
+          select: {
+            id: true,
+            status: true,
+            usedAt: true,
+            activatedAt: true,
+            expiresAt: true,
+            installationId: true,
+            userId: true,
+          },
+        });
+
+        await tx.user.update({
+          where: { id: user.id },
+          data: {
+            activationStatus: ActivationStatus.ACTIVATED,
+            failedPinAttempts: 0,
+            lockedUntil: null,
+          },
+        });
+
+        if (user.accounts.length === 0) {
+          const accountNumber = await this.allocateUniqueAccountNumber(tx);
+          const createdAccount = await tx.account.create({
+            data: {
+              userId: user.id,
+              accountNumber,
+              accountType: AccountType.SAVING,
+              balance: new Prisma.Decimal('25000.00'),
+              currency: 'ETB',
+              isActive: true,
+            },
+          });
+          user.accounts = [createdAccount];
+        }
+
+        let accessToken: string | undefined;
+        let sessionExpiresAt: Date | undefined;
+        if (hasPin) {
+          const sessionId = randomUUID();
+          accessToken = await this.jwtService.signAsync(
+            {
+              sub: user.id,
+              sid: sessionId,
+              phoneNumber: user.phoneNumber,
+              role: user.role,
+            },
+            { expiresIn: '30d' },
+          );
+          const decoded = this.jwtService.decode(accessToken) as {
+            exp?: number;
+          } | null;
+          sessionExpiresAt = decoded?.exp
+            ? new Date(decoded.exp * 1000)
+            : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+          await tx.session.create({
+            data: {
+              id: sessionId,
+              userId: user.id,
+              tokenHash: createHash('sha256').update(accessToken).digest('hex'),
+              expiresAt: sessionExpiresAt,
+            },
+          });
+        }
+
+        const activationCredential = await this.jwtService.signAsync(
+          {
+            typ: 'ACTIVATION_CREDENTIAL',
+            aid: activated.id,
+            iid: dto.installationId ?? null,
+            sub: user.id,
+          },
+          { expiresIn: '3650d' },
+        );
+
+        return {
+          expiredId: null,
+          payload: {
+            ...activated,
+            activationCredential,
+            ...(accessToken ? { accessToken, sessionExpiresAt } : {}),
+            ...(pinSetupToken ? { pinSetupToken } : {}),
+            hasPin,
+            phoneNumber: user.phoneNumber,
+            fullName: user.fullName,
+            user: {
+              id: user.id,
+              fullName: user.fullName,
+              phoneNumber: user.phoneNumber,
+              role: user.role,
+              activationStatus: ActivationStatus.ACTIVATED,
+              accounts: user.accounts.map((acc) => ({
+                id: acc.id,
+                accountNumber: acc.accountNumber,
+                accountType: acc.accountType,
+                balance: acc.balance.toFixed(2),
+                currency: acc.currency,
+                isActive: acc.isActive,
+              })),
+            },
+          },
+        } as const;
+      },
+    );
+
+    if (txResult.expiredId) {
+      await this.prisma.activation.updateMany({
+        where: {
+          id: txResult.expiredId,
+          status: { in: [ActivationStatus.GENERATED, ActivationStatus.AVAILABLE] },
+        },
+        data: { status: ActivationStatus.EXPIRED },
+      });
+      throw new GoneException('Activation code has expired');
+    }
+
+    return txResult.payload;
+  }
+
+  async syncCredentialStatus(dto: SyncCredentialDto) {
+    let decoded: ActivationCredentialPayload;
+    try {
+      decoded = await this.jwtService.verifyAsync<ActivationCredentialPayload>(
+        dto.activationCredential,
+      );
+    } catch {
       return {
-        ...activated,
-        ...(pinSetupToken ? { pinSetupToken } : {}),
-        hasPin,
-        phoneNumber: user.phoneNumber,
-        fullName: user.fullName,
+        active: false,
+        status: 'INVALID',
+        reason: 'Activation credential signature is invalid',
       };
+    }
+
+    if (
+      decoded.typ !== 'ACTIVATION_CREDENTIAL' ||
+      !decoded.aid ||
+      !decoded.sub
+    ) {
+      return {
+        active: false,
+        status: 'INVALID',
+        reason: 'Malformed activation credential',
+      };
+    }
+
+    if (
+      decoded.iid &&
+      dto.installationId &&
+      decoded.iid !== dto.installationId
+    ) {
+      return {
+        active: false,
+        status: ActivationStatus.REVOKED,
+        reason: 'Activation credential does not belong to this installation',
+      };
+    }
+
+    const activation = await this.prisma.activation.findUnique({
+      where: { id: decoded.aid },
+      include: {
+        user: {
+          include: {
+            accounts: { orderBy: { createdAt: 'asc' } },
+          },
+        },
+      },
     });
+
+    if (!activation || !activation.user || activation.user.id !== decoded.sub) {
+      return {
+        active: false,
+        status: ActivationStatus.REVOKED,
+        reason: 'Activation record is no longer valid',
+      };
+    }
+
+    if (
+      activation.status === ActivationStatus.REVOKED ||
+      activation.user.activationStatus === ActivationStatus.REVOKED
+    ) {
+      return {
+        active: false,
+        status: ActivationStatus.REVOKED,
+        reason:
+          activation.revokedReason ?? 'Activation has been revoked by administrator',
+      };
+    }
+
+    if (
+      activation.status !== ActivationStatus.ACTIVATED ||
+      activation.user.activationStatus !== ActivationStatus.ACTIVATED
+    ) {
+      return {
+        active: false,
+        status: activation.user.activationStatus ?? activation.status,
+        reason: 'Activation is not active',
+      };
+    }
+
+    return {
+      active: true,
+      status: ActivationStatus.ACTIVATED,
+      activationId: activation.id,
+      user: {
+        id: activation.user.id,
+        fullName: activation.user.fullName,
+        phoneNumber: activation.user.phoneNumber,
+        role: activation.user.role,
+        activationStatus: activation.user.activationStatus,
+        accounts: activation.user.accounts.map((acc) => ({
+          id: acc.id,
+          accountNumber: acc.accountNumber,
+          accountType: acc.accountType,
+          balance: acc.balance.toFixed(2),
+          currency: acc.currency,
+          isActive: acc.isActive,
+        })),
+      },
+    };
   }
 
   async getInstallationStatus(installationId?: string) {
@@ -524,7 +620,8 @@ export class ActivationService {
     ) {
       return {
         isActivated: false,
-        activationStatus: latest?.user?.activationStatus ?? latest?.status ?? 'UNACTIVATED',
+        activationStatus:
+          latest?.user?.activationStatus ?? latest?.status ?? 'UNACTIVATED',
         hasPin: false,
         phoneNumber: null,
       };
@@ -558,7 +655,6 @@ export class ActivationService {
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
-        phoneNumber: true,
         status: true,
         expiresAt: true,
         usedAt: true,
@@ -594,8 +690,6 @@ export class ActivationService {
       orderBy: { createdAt: 'desc' },
       select: {
         id: true,
-        phoneNumber: true,
-        intendedFullName: true,
         status: true,
         expiresAt: true,
         usedAt: true,

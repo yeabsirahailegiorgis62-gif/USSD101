@@ -98,12 +98,12 @@ export const adminService = {
     return adminApiRequest(`/admin/activations${toQueryString(params)}`);
   },
 
-  generateActivation(payload: {
-    phoneNumber?: string;
-    fullName?: string;
-    userId?: string;
-    ttlHours?: number;
-  }): Promise<AdminGeneratedActivation> {
+  generateActivation(
+    payload: {
+      userId?: string;
+      ttlHours?: number;
+    } = {},
+  ): Promise<AdminGeneratedActivation> {
     return adminApiRequest('/admin/activations/generate', {
       method: 'POST',
       body: payload,

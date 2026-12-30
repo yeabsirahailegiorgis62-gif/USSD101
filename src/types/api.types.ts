@@ -32,7 +32,6 @@ export interface InstallationStatusResult {
 export interface VerifyActivationResult {
   valid: boolean;
   activationId: string;
-  phoneNumber?: string | null;
   status: ActivationStatus;
   expiresAt: string;
 }
@@ -45,10 +44,22 @@ export interface ActivateResult {
   expiresAt: string;
   installationId: string | null;
   userId: string;
+  activationCredential: string;
+  accessToken?: string;
+  sessionExpiresAt?: string;
   pinSetupToken?: string;
   hasPin?: boolean;
   phoneNumber?: string;
   fullName?: string;
+  user?: UserProfile;
+}
+
+export interface CredentialSyncResult {
+  active: boolean;
+  status: ActivationStatus | 'INVALID';
+  activationId?: string;
+  reason?: string;
+  user?: UserProfile;
 }
 
 export interface AccountSummary {

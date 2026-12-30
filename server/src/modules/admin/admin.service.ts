@@ -124,8 +124,6 @@ export class AdminService {
         take: 5,
         select: {
           id: true,
-          phoneNumber: true,
-          intendedFullName: true,
           status: true,
           expiresAt: true,
           activatedAt: true,
@@ -502,7 +500,7 @@ export class AdminService {
 
       const revokedActivations = await tx.activation.updateMany({
         where: {
-          OR: [{ userId: customerId }, { phoneNumber: customer.phoneNumber }],
+          userId: customerId,
           status: { not: ActivationStatus.REVOKED },
         },
         data: {
@@ -564,8 +562,7 @@ export class AdminService {
       ...(search
         ? {
             OR: [
-              { phoneNumber: { contains: search, mode: 'insensitive' } },
-              { intendedFullName: { contains: search, mode: 'insensitive' } },
+              { id: { contains: search, mode: 'insensitive' } },
               { installationId: { contains: search, mode: 'insensitive' } },
               {
                 user: {
@@ -591,8 +588,6 @@ export class AdminService {
           take: limit,
           select: {
             id: true,
-            phoneNumber: true,
-            intendedFullName: true,
             status: true,
             expiresAt: true,
             usedAt: true,
@@ -655,7 +650,6 @@ export class AdminService {
       targetId: result.id,
       outcome: 'SUCCESS',
       metadata: {
-        phoneNumber: result.phoneNumber,
         boundUserId: result.userId,
         expiresAt: result.expiresAt,
       },

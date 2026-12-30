@@ -168,10 +168,13 @@ export function OverviewPage() {
                 >
                   <div className="min-w-0">
                     <p className="font-medium text-slate-900 truncate">
-                      {act.user?.fullName ?? act.intendedFullName ?? act.phoneNumber ?? 'Phone Activation'}
+                      {act.user?.fullName ??
+                        (act.status === 'AVAILABLE'
+                          ? 'Unused Activation Code'
+                          : 'One-Time Activation')}
                     </p>
                     <p className="text-slate-500 mt-0.5">
-                      {act.phoneNumber ?? act.user?.phoneNumber ?? act.id.slice(0, 8)} &middot;{' '}
+                      {act.id.slice(0, 8)} &middot;{' '}
                       {formatDateTime(act.createdAt)}
                     </p>
                   </div>

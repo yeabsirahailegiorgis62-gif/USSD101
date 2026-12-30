@@ -1,34 +1,36 @@
-# Activation & Installation Lifecycle Flow
+# One-Time Activation & Offline Persistence Lifecycle
 
-Only activated installations can unlock the **Phone** banking simulator (`PIN_SETUP` / `PIN_AUTH`) and dial `*889#` USSD banking. Activation codes are issued exclusively by an authenticated administrator for a specific Ethiopian mobile number (`09XXXXXXXX` / `07XXXXXXXX`).
+Only activated installations can unlock the **Phone** banking simulator (`DIALER`) and access `*889#` USSD banking. Activation codes are single-use 8-character alphanumeric codes generated exclusively by an authenticated administrator.
 
 ## Step-by-Step Lifecycle
 
 ```
-Admin (/admin/activations)                    Customer App (/)
-──────────────────────────                    ────────────────
-1. Enter phone number (+ optional name, TTL)
+Admin (/admin/activations)                    App (/)
+──────────────────────────                    ───────
+1. Click Generate Activation Code
 2. POST /api/admin/activations/generate
-   -> Cryptographically random CBE-XXXX-XXXX
+   -> Cryptographically random 8-char code
    -> Stored as HMAC-SHA256 hash in activations
-   -> Duplicate active / activated phone rejected (409)
-3. Admin copies one-time code & shares it ──> 4. Enter Phone Number + Activation Code
+   -> Default 24-hour expiration
+3. Admin copies code and shares it ─────────> 4. Enter 8-character code and tap Activate
                                               5. POST /api/activation/activate
-                                                 -> Validates phone match, expiry (24h default),
-                                                    single-use status, non-revoked state
-                                                 -> Serializable DB tx + advisory lock per phone
-                                                 -> Provisions/links DEMO_USER & SAVING account
-                                                 -> Returns pinSetupToken (if !hasPin)
-                                              6. User sets 4-digit PIN (POST /api/auth/pin/setup)
-                                              7. App reopens -> GET /api/activation/installation-status
-                                                 -> Verified against backend (isActivated: true)
-                                              8. Subsequent logins -> POST /api/auth/pin/verify
+                                                 -> Validates hash, 24h expiry, single-use,
+                                                    non-revoked state
+                                                 -> Serializable lock + atomic AVAILABLE -> USED -> ACTIVATED
+                                                 -> Provisions user, saving account & session
+                                                 -> Issues signed JWT activationCredential
+                                              6. Device saves credential in secure storage
+                                                 (Android KeyStore AES-GCM + private prefs / localStorage)
+                                              7. App opens Dialer immediately
+                                              8. On subsequent offline/cold restarts:
+                                                 -> Reads saved credential locally -> opens Dialer offline
+                                                 -> Synchronizes POST /api/activation/credential-status
+                                                    when online; admin revocations wipe access immediately
 ```
 
-## Security & Integrity Controls
+## Security & Resilience Controls
 
-- **Backend-Only Generation & Hash-Only Storage:** Codes (`CBE-XXXX-XXXX`) are generated with Node `crypto.randomBytes` and stored exclusively as HMAC-SHA256 digests (`activationCodeHash`). Plaintext codes are returned once on creation and never exposed via `GET` endpoints or audit logs.
-- **Phone Binding & Normalization:** Phone numbers (`+251...`, `251...`, `09...`, `07...`) normalize to 10-digit `09XXXXXXXX` / `07XXXXXXXX` format. Every activation code validates that the submitted phone matches an active unrevoked record in `activations`.
-- **Single-Use & Concurrency Protection:** Activation redemption uses serializable transactions (`pg_advisory_xact_lock` + atomic `AVAILABLE -> USED -> ACTIVATED` transition), preventing concurrent requests from reusing one code.
-- **Expiration & Revocation:** Default TTL is `24` hours (`EXPIRED` codes return `410 Gone`; `REVOKED` codes return `410 Gone`; already-used codes return `409 Conflict`).
-- **Administrator Deactivation:** `POST /api/admin/customers/:id/deactivate` marks `activationStatus = REVOKED`, revokes non-revoked activation records, invalidates active JWT sessions, cancels active USSD sessions, and prevents `GET /api/activation/installation-status`, `POST /api/auth/pin/verify`, and protected `/api/*` requests from continuing.
+- **Backend-Only 8-Character Code Generation & Hash-Only Storage:** Codes are generated with Node `crypto.randomBytes` and stored exclusively as keyed HMAC-SHA256 digests (`activationCodeHash`). Plaintext codes are shown once on creation and never exposed via `GET` endpoints or audit logs.
+- **Single-Use & Concurrency Protection:** Activation redemption uses PostgreSQL transaction advisory locks (`pg_advisory_xact_lock`) plus atomic conditional update (`AVAILABLE -> USED -> ACTIVATED`), preventing simultaneous requests from reusing a single code.
+- **Expiration & Revocation:** Default TTL is `24` hours (`EXPIRED` returns `410 Gone`; `REVOKED` returns `410 Gone`; already-used returns `409 Conflict`).
+- **Offline Availability & Reconnect Sync:** Reopening an already-activated device never blocks waiting on Render cold starts; saved signed credentials open the app immediately offline. When internet connectivity is present or restored, `POST /api/activation/credential-status` checks revocation status and immediately revokes local access if an admin revoked the activation.

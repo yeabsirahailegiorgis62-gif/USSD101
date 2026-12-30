@@ -11,10 +11,6 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import {
-  ETHIOPIAN_MOBILE_REGEX,
-  transformEthiopianPhone,
-} from '../../../common/utils/phone';
 
 const emptyToUndefined = ({ value }: { value: unknown }) => {
   if (typeof value !== 'string') {
@@ -24,25 +20,12 @@ const emptyToUndefined = ({ value }: { value: unknown }) => {
   return trimmed === '' ? undefined : trimmed;
 };
 
-const trimString = ({ value }: { value: unknown }) =>
-  typeof value === 'string' ? value.trim() : value;
+const normalizeCodeInput = ({ value }: { value: unknown }) =>
+  typeof value === 'string'
+    ? value.replace(/[\s-]+/g, '').trim().toUpperCase()
+    : value;
 
 export class GenerateActivationDto {
-  @Transform(transformEthiopianPhone)
-  @IsOptional()
-  @IsString()
-  @Matches(ETHIOPIAN_MOBILE_REGEX, {
-    message:
-      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
-  })
-  phoneNumber?: string;
-
-  @Transform(emptyToUndefined)
-  @IsOptional()
-  @IsString()
-  @MaxLength(80)
-  fullName?: string;
-
   @IsOptional()
   @IsUUID()
   userId?: string;
@@ -55,30 +38,21 @@ export class GenerateActivationDto {
 }
 
 export class VerifyActivationDto {
-  @Transform(transformEthiopianPhone)
-  @IsOptional()
+  @Transform(normalizeCodeInput)
   @IsString()
-  @Matches(ETHIOPIAN_MOBILE_REGEX, {
-    message:
-      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
-  })
-  phoneNumber?: string;
-
-  @Transform(trimString)
-  @IsString()
-  @IsNotEmpty()
-  @Matches(/^[A-Z0-9-]{6,32}$/i, {
-    message: 'Activation code must be 6 to 32 alphanumeric/hyphen characters',
+  @IsNotEmpty({ message: 'Activation code is required' })
+  @Matches(/^[A-Z0-9]{8}$/, {
+    message: 'Activation code must be 8 alphanumeric characters',
   })
   activationCode!: string;
 }
 
 export class ActivateDto {
-  @Transform(trimString)
+  @Transform(normalizeCodeInput)
   @IsString()
-  @IsNotEmpty()
-  @Matches(/^[A-Z0-9-]{6,32}$/i, {
-    message: 'Activation code must be 6 to 32 alphanumeric/hyphen characters',
+  @IsNotEmpty({ message: 'Activation code is required' })
+  @Matches(/^[A-Z0-9]{8}$/, {
+    message: 'Activation code must be 8 alphanumeric characters',
   })
   activationCode!: string;
 
@@ -86,14 +60,18 @@ export class ActivateDto {
   @IsUUID()
   userId?: string;
 
-  @Transform(transformEthiopianPhone)
+  @Transform(emptyToUndefined)
   @IsOptional()
   @IsString()
-  @Matches(ETHIOPIAN_MOBILE_REGEX, {
-    message:
-      'Phone number must be a valid 10-digit Ethiopian number (09XXXXXXXX or 07XXXXXXXX)',
-  })
-  phoneNumber?: string;
+  @MaxLength(128)
+  installationId?: string;
+}
+
+export class SyncCredentialDto {
+  @IsString()
+  @IsNotEmpty({ message: 'Activation credential is required' })
+  @MaxLength(2048)
+  activationCredential!: string;
 
   @Transform(emptyToUndefined)
   @IsOptional()

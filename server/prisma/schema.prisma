@@ -137,8 +137,6 @@ model Session {
 model Activation {
   id                 String           @id @default(uuid())
   activationCodeHash String           @unique
-  phoneNumber        String?
-  intendedFullName   String?
   status             ActivationStatus @default(GENERATED)
   expiresAt          DateTime
   usedAt             DateTime?
@@ -155,7 +153,6 @@ model Activation {
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([userId])
-  @@index([phoneNumber, status])
   @@index([status])
   @@map("activations")
 }
